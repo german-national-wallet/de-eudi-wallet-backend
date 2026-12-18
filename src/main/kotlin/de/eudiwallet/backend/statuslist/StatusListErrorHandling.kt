@@ -4,6 +4,7 @@ import de.eudiwallet.backend.shared.error.ErrorMetrics
 import de.eudiwallet.backend.shared.error.ErrorResponseCode
 import de.eudiwallet.backend.shared.error.TRACE_ID
 import de.eudiwallet.backend.shared.error.errorResponseEntity
+import de.eudiwallet.backend.shared.error.httpOperation
 import de.eudiwallet.backend.shared.telemetry.TelemetryService
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.swagger.v3.oas.annotations.media.Schema
@@ -15,6 +16,7 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ControllerAdvice
 import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.server.ServerWebExchange
 import java.time.Instant
 
 @ControllerAdvice(basePackages = ["de.eudiwallet.backend.statuslist"])
@@ -25,39 +27,48 @@ class StatusListErrorHandler(
 ) {
     private val log = KotlinLogging.logger {}
 
-    init {
-        errorMetrics.register("statuslist", StatusListErrorResponseCode.entries)
-    }
-
     @ExceptionHandler(NoSuchListException::class)
-    fun handleNoSuchList(e: NoSuchListException) =
-        createErrorResponseEntity(StatusListErrorResponseCode.NO_SUCH_LIST, e)
+    fun handleNoSuchList(
+        e: NoSuchListException,
+        exchange: ServerWebExchange,
+    ) = createErrorResponseEntity(StatusListErrorResponseCode.NO_SUCH_LIST, e, exchange)
 
     @ExceptionHandler(NotAcceptableStatusListMediaTypeException::class)
-    fun handleNotAcceptable(e: NotAcceptableStatusListMediaTypeException) =
-        createErrorResponseEntity(StatusListErrorResponseCode.NOT_ACCEPTABLE, e)
+    fun handleNotAcceptable(
+        e: NotAcceptableStatusListMediaTypeException,
+        exchange: ServerWebExchange,
+    ) = createErrorResponseEntity(StatusListErrorResponseCode.NOT_ACCEPTABLE, e, exchange)
 
     @ExceptionHandler(MalformedAcceptHeaderException::class)
-    fun handleMalformedAcceptHeader(e: MalformedAcceptHeaderException) =
-        createErrorResponseEntity(StatusListErrorResponseCode.MALFORMED_ACCEPT_HEADER, e)
+    fun handleMalformedAcceptHeader(
+        e: MalformedAcceptHeaderException,
+        exchange: ServerWebExchange,
+    ) = createErrorResponseEntity(StatusListErrorResponseCode.MALFORMED_ACCEPT_HEADER, e, exchange)
 
     @ExceptionHandler(DataAccessResourceFailureException::class)
-    fun handleServiceUnavailable(e: DataAccessResourceFailureException): ResponseEntity<StatusListErrorResponse> {
+    fun handleServiceUnavailable(
+        e: DataAccessResourceFailureException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<StatusListErrorResponse> {
         log.error(e) { "DB unavailable serving status list" }
-        return createErrorResponseEntity(StatusListErrorResponseCode.DB_UNAVAILABLE, e)
+        return createErrorResponseEntity(StatusListErrorResponseCode.DB_UNAVAILABLE, e, exchange)
     }
 
     @ExceptionHandler(Exception::class)
-    fun handleInternalServerError(e: Exception): ResponseEntity<StatusListErrorResponse> {
+    fun handleInternalServerError(
+        e: Exception,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<StatusListErrorResponse> {
         log.error(e) { "Status-list internal error" }
-        return createErrorResponseEntity(StatusListErrorResponseCode.INTERNAL_SERVER_ERROR, e)
+        return createErrorResponseEntity(StatusListErrorResponseCode.INTERNAL_SERVER_ERROR, e, exchange)
     }
 
     private fun createErrorResponseEntity(
         code: StatusListErrorResponseCode,
         cause: Throwable,
+        exchange: ServerWebExchange,
     ): ResponseEntity<StatusListErrorResponse> {
-        errorMetrics.countError("statuslist", code)
+        errorMetrics.countError("statuslist", code, exchange.httpOperation())
         return telemetryService.errorResponseEntity(code, cause) { traceId ->
             StatusListErrorResponse(code = code, traceId = traceId)
         }

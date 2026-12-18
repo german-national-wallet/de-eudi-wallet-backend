@@ -25,14 +25,17 @@ import io.swagger.v3.oas.annotations.media.Schema
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ControllerAdvice
 import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.server.ServerWebExchange
 import java.security.PublicKey
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.time.Instant
+import java.util.UUID
 
 abstract class MdvmException(
     explanation: String?,
@@ -384,6 +387,14 @@ class AndroidLeakedKeyConflictException(
     val serials: List<String>,
 ) : RuntimeException("Android leaked keys are already stored: $serials")
 
+class RevocationJobInProgressException(
+    val jobId: UUID?,
+) : RuntimeException("Device class revocation job $jobId is in progress")
+
+class RevocationJobNotFoundException(
+    jobId: UUID?,
+) : RuntimeException(jobId?.let { "Device class revocation job $it not found" } ?: "No device class revocation job yet")
+
 class AndroidLeakedKeyNotFoundException(
     serial: String,
 ) : RuntimeException("Android leaked key $serial not found")
@@ -503,6 +514,20 @@ abstract class IosKeyAttestationException(
             )
     }
 
+    class AppVersionDecrease(
+        private val appVersion: String?,
+        private val storedAppVersion: String,
+    ) : IosKeyAttestationException("Application version is missing or lower than stored version") {
+        override val internalErrorCode get() = InternalErrorCode.IDP_VERSION_DECREASE
+
+        override fun diagnosticDetails() =
+            mapOf(
+                MDVM_ERROR_KEY to "AppVersionDecrease",
+                "mdvm.app_version" to (appVersion ?: "unknown"),
+                "mdvm.stored_app_version" to storedAppVersion,
+            )
+    }
+
     class MinimalVersionViolation(
         private val deviceVersion: String?,
         private val minimalVersion: String?,
@@ -514,6 +539,22 @@ abstract class IosKeyAttestationException(
                 MDVM_ERROR_KEY to "MinimalVersionViolation",
                 "mdvm.device_version" to (deviceVersion ?: "unknown"),
                 "mdvm.minimal_version" to (minimalVersion ?: "unknown"),
+            )
+    }
+
+    class MinimalAppVersionViolation(
+        private val appVersion: String,
+        private val appBuild: String?,
+        private val minimalAppVersion: String,
+    ) : IosKeyAttestationException("Application version is lower than required") {
+        override val internalErrorCode get() = InternalErrorCode.KA_MINIMUM_APP_VERSION
+
+        override fun diagnosticDetails() =
+            mapOf(
+                MDVM_ERROR_KEY to "MinimalAppVersionViolation",
+                "mdvm.app_version" to appVersion,
+                "mdvm.app_build" to (appBuild ?: "unknown"),
+                "mdvm.minimal_app_version" to minimalAppVersion,
             )
     }
 
@@ -569,21 +610,50 @@ class MdvmErrorHandler(
     private val log = KotlinLogging.logger {}
 
     @ExceptionHandler(MdvmException::class)
-    fun handleMdvmFailure(e: MdvmException): ResponseEntity<String> {
+    fun handleMdvmFailure(
+        e: MdvmException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return errorResponse(e.internalErrorCode.responseCode, e)
+        return errorResponse(e.internalErrorCode.responseCode, e, exchange)
     }
 
     @ExceptionHandler(AndroidLeakedKeyConflictException::class)
-    fun handleAndroidRevokedKeyConflict(e: AndroidLeakedKeyConflictException): ResponseEntity<String> {
+    fun handleAndroidRevokedKeyConflict(
+        e: AndroidLeakedKeyConflictException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return errorResponse(MdvmErrorResponseCode.LEAKED_KEY_CONFLICT, e)
+        return errorResponse(MdvmErrorResponseCode.LEAKED_KEY_CONFLICT, e, exchange)
     }
 
     @ExceptionHandler(AndroidLeakedKeyNotFoundException::class)
-    fun handleAndroidRevokedKeyNotFound(e: AndroidLeakedKeyNotFoundException): ResponseEntity<String> {
+    fun handleAndroidRevokedKeyNotFound(
+        e: AndroidLeakedKeyNotFoundException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return errorResponse(MdvmErrorResponseCode.LEAKED_KEY_NOT_FOUND, e)
+        return errorResponse(MdvmErrorResponseCode.LEAKED_KEY_NOT_FOUND, e, exchange)
+    }
+
+    @ExceptionHandler(RevocationJobInProgressException::class)
+    fun handleRevocationJobInProgress(
+        e: RevocationJobInProgressException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
+        log.info { e.message }
+        val headers = HttpHeaders()
+        e.jobId?.let { headers.location = revocationJobLocation(it) }
+        return errorResponse(MdvmErrorResponseCode.REVOCATION_JOB_IN_PROGRESS, e, exchange, headers = headers)
+    }
+
+    @ExceptionHandler(RevocationJobNotFoundException::class)
+    fun handleRevocationJobNotFound(
+        e: RevocationJobNotFoundException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
+        log.warn(e) {}
+        return errorResponse(MdvmErrorResponseCode.REVOCATION_JOB_NOT_FOUND, e, exchange)
     }
 
     override fun errorBody(
@@ -700,6 +770,8 @@ enum class MdvmErrorResponseCode(
     KEY_ALREADY_REGISTERED(HttpStatus.CONFLICT, "An account is already registered for this key"),
     LEAKED_KEY_NOT_FOUND(HttpStatus.NOT_FOUND, "Android leaked key not found"),
     LEAKED_KEY_CONFLICT(HttpStatus.CONFLICT, "Android leaked keys are already stored"),
+    REVOCATION_JOB_NOT_FOUND(HttpStatus.NOT_FOUND, "Device class revocation job not found"),
+    REVOCATION_JOB_IN_PROGRESS(HttpStatus.CONFLICT, "A device class revocation job is already in progress"),
     SIGNATURE_VERIFICATION_FAILURE(HttpStatus.UNAUTHORIZED, "Signature verification failed"),
     CHALLENGE_VERIFICATION_FAILURE(HttpStatus.BAD_REQUEST, "Challenge verification failed"),
     CHALLENGE_EXPIRED(HttpStatus.BAD_REQUEST, "Challenge expired"),
@@ -755,6 +827,7 @@ enum class InternalErrorCode(
     DV_VULNERABLE_DEVICE_CLASS_UNFIXABLE(MdvmErrorResponseCode.DEVICE_VULNERABLE_UNFIXABLE),
 
     RASP_UNKNOWN_KEY(MdvmErrorResponseCode.OUTDATED_APP_VERSION),
+    RASP_KEY_MISSING(MdvmErrorResponseCode.SECURITY_VIOLATION),
     RASP_RESPONSE_INVALID(MdvmErrorResponseCode.SECURITY_VIOLATION),
 }
 

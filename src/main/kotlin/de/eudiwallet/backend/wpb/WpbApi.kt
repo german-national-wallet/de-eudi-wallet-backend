@@ -11,6 +11,7 @@ import de.eudiwallet.backend.shared.httpsignature.HttpMessageSignatureHeaders
 import de.eudiwallet.backend.shared.httpsignature.HttpSignatureVerifier
 import de.eudiwallet.backend.shared.httpsignature.METHOD_COMPONENT
 import de.eudiwallet.backend.shared.httpsignature.PATH_COMPONENT
+import de.eudiwallet.backend.shared.httpsignature.SignedResponse
 import de.eudiwallet.backend.shared.mdvmtoken.MdvmToken
 import de.eudiwallet.backend.shared.mdvmtoken.MdvmTokenParser
 import de.eudiwallet.backend.shared.messaging.MessagingUnavailableException
@@ -21,8 +22,6 @@ import io.swagger.v3.oas.annotations.media.Schema
 import io.swagger.v3.oas.annotations.responses.ApiResponse
 import io.swagger.v3.oas.annotations.responses.ApiResponses
 import io.swagger.v3.oas.annotations.tags.Tag
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.springframework.beans.factory.ObjectProvider
@@ -43,6 +42,7 @@ import java.security.spec.InvalidKeySpecException
 
 const val WPB_AUTH_SIGNATURE_NAME = "wpb-auth-sig"
 const val WPB_WIA_SIGNATURE_NAME = "wpb-wia-sig"
+const val WPB_RESPONSE_SIGNATURE_NAME = "wpb-resp-sig"
 
 const val WPB_WIA_POOL = "wpb-wia"
 
@@ -56,6 +56,7 @@ val REQUIRED_SIGNATURE_REGISTER_COMPONENTS =
         PATH_COMPONENT,
         AUTH_CHALLENGE_HEADER,
         MDVM_TOKEN_HEADER,
+        CONTENT_DIGEST_HEADER,
     )
 
 val REQUIRED_SIGNATURE_ATTESTATION_COMPONENTS =
@@ -82,6 +83,7 @@ const val WPB_WI_ID_FIELD = "wpb_wi_id"
 const val WPB_WI_REVOCATION_CODE_FIELD = "wpb_wi_revocation_code"
 const val WPB_WIA_FIELD = "wpb_wia"
 const val WI_WIA_PUBK_FIELD = "wi_wia_pubk"
+const val WI_WPB_ENC_PUBK_FIELD = "wi_wpb_enc_pubk"
 
 @Serializable
 data class WpbChallengeResponse(
@@ -91,14 +93,25 @@ data class WpbChallengeResponse(
 )
 
 @Serializable
+data class WpbRegisterRequest(
+    @SerialName(WI_WPB_ENC_PUBK_FIELD)
+    @Schema(
+        description = "Base64-encoded X.509 EC P-256 public key the revocation code is encrypted with",
+    )
+    val wiWpbEncPubk: String,
+)
+
+@Serializable
 data class WpbRegisterResponse(
     @SerialName(WPB_WI_ID_FIELD)
     @Schema(description = "Unique identifier for the registered WPB account")
     val wpbWiId: WpbAccountId,
     @SerialName(WPB_WI_REVOCATION_CODE_FIELD)
     @Schema(
-        description = "Bech32-encoded revocation code, returned to the WI exactly once and never recoverable later",
-        example = REVOCATION_CODE_EXAMPLE,
+        description =
+            "JWE compact serialization of the Bech32-encoded revocation code, encrypted with " +
+                "$WI_WPB_ENC_PUBK_FIELD. Returned to the WI exactly once and never recoverable later",
+        example = REVOCATION_CODE_JWE_EXAMPLE,
     )
     val wpbWiRevocationCode: String,
 ) {
@@ -144,7 +157,6 @@ class WpbApi(
     private val httpSignatureVerifier: HttpSignatureVerifier,
     private val telemetryService: TelemetryService,
     private val revocationPublisherProvider: ObjectProvider<WalletInstanceRevocationPublisher>,
-    private val ioDispatcher: CoroutineDispatcher,
 ) {
     @Operation(
         summary = "Generate a challenge for wallet provider backend operations",
@@ -163,10 +175,13 @@ class WpbApi(
         description = REGISTER_DOCS,
     )
     @HttpMessageSignatureHeaders
+    @ContentDigestHeader
+    @SignedResponse(WpbResponseSignature::class)
     @PostMapping("/register")
     suspend fun register(
         @RequestHeader(AUTH_CHALLENGE_HEADER) wpbAuthChallenge: String,
         @RequestHeader(MDVM_TOKEN_HEADER) mdvmToken: String,
+        @RequestBody request: WpbRegisterRequest,
         httpRequest: ServerHttpRequest,
     ): WpbRegisterResponse =
         telemetryService.withSpan("WpbApi.register") {
@@ -177,8 +192,9 @@ class WpbApi(
                     httpRequest,
                     REQUIRED_SIGNATURE_REGISTER_COMPONENTS,
                 )
+            val wiWpbEncPubk = extractP256Pubk(request.wiWpbEncPubk, ::MalformedEncPubKeyException)
             val registration =
-                wpbAccountService.createAccount(parsedMdvmToken.authKey, parsedMdvmToken.mdvmAccountId)
+                wpbAccountService.createAccount(parsedMdvmToken.authKey, parsedMdvmToken.mdvmAccountId, wiWpbEncPubk)
             WpbRegisterResponse(registration.account.wpbAccountId, registration.revocationCode)
         }
 
@@ -226,7 +242,7 @@ class WpbApi(
                 REQUIRED_SIGNATURE_ATTESTATION_COMPONENTS,
             ).authKey
         val account = wpbAccountService.findActiveAccount(wpbAccountId, wiMdvmAuthPubk)
-        val wiWiaPubk = extractWiaPubk(request.wiWiaPubk)
+        val wiWiaPubk = extractP256Pubk(request.wiWiaPubk, ::MalformedWiaPubKeyException)
         httpSignatureVerifier.verifyRequestSignature(
             httpRequest,
             WPB_WIA_SIGNATURE_NAME,
@@ -267,8 +283,7 @@ class WpbApi(
         requiredSignatureComponents: List<String>,
     ): MdvmToken {
         challengeTokenBuilder.parseAndValidate(wpbAuthChallenge, config.issuer)
-
-        val parsedMdvmToken = withContext(ioDispatcher) { mdvmTokenParser.parseAndValidate(mdvmToken) }
+        val parsedMdvmToken = mdvmTokenParser.parseAndValidate(mdvmToken)
 
         httpSignatureVerifier.verifyRequestSignature(
             httpRequest,
@@ -280,18 +295,21 @@ class WpbApi(
         return parsedMdvmToken
     }
 
-    private fun extractWiaPubk(base64EncodedECPubKDer: String): ECPublicKey {
+    private fun extractP256Pubk(
+        base64EncodedECPubKDer: String,
+        malformed: (Throwable) -> RuntimeException,
+    ): ECPublicKey {
         val key =
             try {
                 base64EncodedECPubKDer.fromBase64().ecPublicKeyFromX509()
             } catch (ex: IllegalArgumentException) {
-                throw MalformedWiaPubKeyException(ex)
+                throw malformed(ex)
             } catch (ex: InvalidKeySpecException) {
-                throw MalformedWiaPubKeyException(ex)
+                throw malformed(ex)
             }
         val curve = Curve.forECParameterSpec(key.params)
         if (curve != RECOMMENDED_EC_CURVE) {
-            throw MalformedWiaPubKeyException(
+            throw malformed(
                 InvalidKeySpecException("EC curve ${curve ?: "unknown"} does not match $RECOMMENDED_EC_CURVE"),
             )
         }

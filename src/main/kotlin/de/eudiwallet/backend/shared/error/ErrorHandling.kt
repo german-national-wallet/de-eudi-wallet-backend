@@ -24,6 +24,7 @@ import org.springframework.validation.BindingResult
 import org.springframework.web.bind.MethodArgumentNotValidException
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.server.ResponseStatusException
+import org.springframework.web.server.ServerWebExchange
 import org.springframework.web.server.ServerWebInputException
 
 const val TRACE_ID = "trace_id"
@@ -62,6 +63,10 @@ fun <R : Any> TelemetryService.errorResponseEntity(
         .body(body(getCurrentTraceId()))
 }
 
+private class RequestValidationException(
+    description: String?,
+) : RuntimeException(description ?: "request validation failed")
+
 @Suppress("TooManyFunctions")
 abstract class ServiceErrorHandler<C : ErrorResponseCode, R : Any>(
     private val telemetryService: TelemetryService,
@@ -80,10 +85,6 @@ abstract class ServiceErrorHandler<C : ErrorResponseCode, R : Any>(
     private val internalServerError =
         checkNotNull(commonCodes[CommonError.INTERNAL_SERVER_ERROR]) { "Error codes lack INTERNAL_SERVER_ERROR" }
 
-    init {
-        errorMetrics.register(module, codes)
-    }
-
     protected abstract fun errorBody(
         code: C,
         description: String?,
@@ -91,44 +92,66 @@ abstract class ServiceErrorHandler<C : ErrorResponseCode, R : Any>(
     ): R
 
     @ExceptionHandler(DataAccessResourceFailureException::class, TransientDataAccessException::class)
-    fun handleDbUnavailable(e: DataAccessException) = commonErrorResponse(CommonError.DB_UNAVAILABLE, e)
+    fun handleDbUnavailable(
+        e: DataAccessException,
+        exchange: ServerWebExchange,
+    ) = commonErrorResponse(CommonError.DB_UNAVAILABLE, e, exchange)
 
     @ExceptionHandler(HsmException.GetSessionFailedException::class)
-    fun handleHsmSessionUnavailable(e: HsmException.GetSessionFailedException) =
-        commonErrorResponse(CommonError.HSM_UNAVAILABLE, e)
+    fun handleHsmSessionUnavailable(
+        e: HsmException.GetSessionFailedException,
+        exchange: ServerWebExchange,
+    ) = commonErrorResponse(CommonError.HSM_UNAVAILABLE, e, exchange)
 
     @ExceptionHandler(MessagingUnavailableException::class)
-    fun handleMessagingUnavailable(e: MessagingUnavailableException) =
-        commonErrorResponse(CommonError.MESSAGING_UNAVAILABLE, e)
+    fun handleMessagingUnavailable(
+        e: MessagingUnavailableException,
+        exchange: ServerWebExchange,
+    ) = commonErrorResponse(CommonError.MESSAGING_UNAVAILABLE, e, exchange)
 
     @ExceptionHandler(SignatureVerificationException::class)
-    fun handleSignatureVerification(e: SignatureVerificationException): ResponseEntity<String> {
+    fun handleSignatureVerification(
+        e: SignatureVerificationException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return commonErrorResponse(CommonError.SIGNATURE_VERIFICATION_FAILURE, e)
+        return commonErrorResponse(CommonError.SIGNATURE_VERIFICATION_FAILURE, e, exchange)
     }
 
     @ExceptionHandler(ChallengeExpiredException::class)
-    fun handleChallengeExpired(e: ChallengeExpiredException): ResponseEntity<String> {
+    fun handleChallengeExpired(
+        e: ChallengeExpiredException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return commonErrorResponse(CommonError.CHALLENGE_EXPIRED, e)
+        return commonErrorResponse(CommonError.CHALLENGE_EXPIRED, e, exchange)
     }
 
     @ExceptionHandler(ChallengeVerificationException::class)
-    fun handleChallengeVerification(e: ChallengeVerificationException): ResponseEntity<String> {
+    fun handleChallengeVerification(
+        e: ChallengeVerificationException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return commonErrorResponse(CommonError.CHALLENGE_VERIFICATION_FAILURE, e)
+        return commonErrorResponse(CommonError.CHALLENGE_VERIFICATION_FAILURE, e, exchange)
     }
 
     @ExceptionHandler(MdvmTokenExpiredException::class)
-    fun handleMdvmTokenExpired(e: MdvmTokenExpiredException): ResponseEntity<String> {
+    fun handleMdvmTokenExpired(
+        e: MdvmTokenExpiredException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return commonErrorResponse(CommonError.MDVM_TOKEN_EXPIRED, e)
+        return commonErrorResponse(CommonError.MDVM_TOKEN_EXPIRED, e, exchange)
     }
 
     @ExceptionHandler(MdvmTokenVerificationException::class)
-    fun handleMdvmTokenVerification(e: MdvmTokenVerificationException): ResponseEntity<String> {
+    fun handleMdvmTokenVerification(
+        e: MdvmTokenVerificationException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return commonErrorResponse(CommonError.MDVM_TOKEN_VERIFICATION_FAILURE, e)
+        return commonErrorResponse(CommonError.MDVM_TOKEN_VERIFICATION_FAILURE, e, exchange)
     }
 
     @ExceptionHandler(
@@ -136,7 +159,10 @@ abstract class ServiceErrorHandler<C : ErrorResponseCode, R : Any>(
         MethodArgumentNotValidException::class,
         ServerExchangeRejectedException::class,
     )
-    fun handleBadRequest(e: Exception): ResponseEntity<String> {
+    fun handleBadRequest(
+        e: Exception,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         val description =
             (e as? BindingResult)
                 ?.fieldErrors
@@ -144,37 +170,46 @@ abstract class ServiceErrorHandler<C : ErrorResponseCode, R : Any>(
                 ?.mapNotNull { it.defaultMessage }
                 ?.takeIf { it.isNotEmpty() }
                 ?.joinToString("; ")
-        return commonErrorResponse(CommonError.BAD_REQUEST, e, description)
+        val cause = if (e is BindingResult) RequestValidationException(description) else e
+        return commonErrorResponse(CommonError.BAD_REQUEST, cause, exchange, description)
     }
 
     @ExceptionHandler(ResponseStatusException::class)
-    fun handleResponseStatus(e: ResponseStatusException): ResponseEntity<String> =
+    fun handleResponseStatus(
+        e: ResponseStatusException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> =
         if (e.statusCode.is4xxClientError) {
-            commonErrorResponse(CommonError.BAD_REQUEST, e, status = e.statusCode, headers = e.headers)
+            commonErrorResponse(CommonError.BAD_REQUEST, e, exchange, status = e.statusCode, headers = e.headers)
         } else {
-            errorResponse(internalServerError, e)
+            errorResponse(internalServerError, e, exchange)
         }
 
     @ExceptionHandler(Exception::class)
-    fun handleInternalServerError(e: Exception) = errorResponse(internalServerError, e)
+    fun handleInternalServerError(
+        e: Exception,
+        exchange: ServerWebExchange,
+    ) = errorResponse(internalServerError, e, exchange)
 
     protected fun errorResponse(
         code: C,
         cause: Throwable,
+        exchange: ServerWebExchange,
         description: String? = null,
         status: HttpStatusCode = code.httpStatus,
         headers: HttpHeaders = HttpHeaders.EMPTY,
-    ) = errorResponse(code, cause, status, headers) { traceId -> errorBody(code, description, traceId) }
+    ) = errorResponse(code, cause, exchange, status, headers) { traceId -> errorBody(code, description, traceId) }
 
     protected fun errorResponse(
         code: C,
         cause: Throwable,
+        exchange: ServerWebExchange,
         status: HttpStatusCode = code.httpStatus,
         headers: HttpHeaders = HttpHeaders.EMPTY,
         body: (traceId: String?) -> R,
     ): ResponseEntity<String> {
         if (status.is5xxServerError) log.error(cause) {}
-        errorMetrics.countError(module, code, status)
+        errorMetrics.countError(module, code, exchange.httpOperation(), status)
         return telemetryService.errorResponseEntity(code, cause, status, headers) { traceId ->
             kotlinJson.encodeToString(bodySerializer, body(traceId))
         }
@@ -183,11 +218,12 @@ abstract class ServiceErrorHandler<C : ErrorResponseCode, R : Any>(
     private fun commonErrorResponse(
         error: CommonError,
         cause: Throwable,
+        exchange: ServerWebExchange,
         description: String? = null,
         status: HttpStatusCode? = null,
         headers: HttpHeaders = HttpHeaders.EMPTY,
     ): ResponseEntity<String> {
-        val code = commonCodes[error] ?: return errorResponse(internalServerError, cause, description)
-        return errorResponse(code, cause, description, status ?: code.httpStatus, headers)
+        val code = commonCodes[error] ?: return errorResponse(internalServerError, cause, exchange, description)
+        return errorResponse(code, cause, exchange, description, status ?: code.httpStatus, headers)
     }
 }

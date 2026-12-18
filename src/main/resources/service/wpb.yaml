@@ -3,6 +3,8 @@ wpb:
   issuer: german-national-wallet:wpb:${deployment.environment}
   wpb-wia-auth-key-prefix: ${hsm.key-prefix}-wpb_wia_auth
   wpb-wia-root-cert-path: ${pki.nw-root-cert-path}
+  wpb-wi-auth-key-prefix: ${hsm.key-prefix}-wpb_wi_auth
+  wpb-wi-auth-root-cert-path: ${pki.signing-cert-path}
 
 statuslist:
   enabled: true
@@ -19,7 +21,7 @@ statuslist:
       bits-per-entry: 1
       reservation-size: 64
       issuer: ${wpb.issuer}
-      ttl: PT1H
+      ttl: PT30M
       lifetime: P61D
       tsl-auth-key-prefix: ${hsm.key-prefix}-tsl_wia_auth
       tsl-root-cert-path: ${pki.nw-root-cert-path}

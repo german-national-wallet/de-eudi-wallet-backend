@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ControllerAdvice
 import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.server.ServerWebExchange
 import java.time.Instant
 
 class AccountNotFoundException : RuntimeException("WpbAccount not found")
@@ -28,9 +29,17 @@ class MalformedWiaPubKeyException(
     cause: Throwable,
 ) : RuntimeException("Malformed $WI_WIA_PUBK_FIELD", cause)
 
+class MalformedEncPubKeyException(
+    cause: Throwable,
+) : RuntimeException("Malformed $WI_WPB_ENC_PUBK_FIELD", cause)
+
 class RevocationCodeGenerationException(
     cause: Throwable,
 ) : RuntimeException("Failed to generate revocation code", cause)
+
+class RevocationCodeEncryptionException(
+    cause: Throwable,
+) : RuntimeException("Failed to encrypt revocation code", cause)
 
 class RevocationCodeNotFoundException(
     cause: Throwable? = null,
@@ -51,28 +60,55 @@ class WpbErrorHandler(
     private val log = KotlinLogging.logger {}
 
     @ExceptionHandler(MalformedWiaPubKeyException::class)
-    fun handleMalformedKey(e: MalformedWiaPubKeyException) =
-        errorResponse(WpbErrorResponseCode.MALFORMED_WIA_PUB_KEY, e)
+    fun handleMalformedKey(
+        e: MalformedWiaPubKeyException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.MALFORMED_WIA_PUB_KEY, e, exchange)
+
+    @ExceptionHandler(MalformedEncPubKeyException::class)
+    fun handleMalformedEncKey(
+        e: MalformedEncPubKeyException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.MALFORMED_ENC_PUB_KEY, e, exchange)
 
     @ExceptionHandler(AccountNotFoundException::class)
-    fun handleAccountNotFound(e: AccountNotFoundException) = errorResponse(WpbErrorResponseCode.ACCOUNT_NOT_FOUND, e)
+    fun handleAccountNotFound(
+        e: AccountNotFoundException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.ACCOUNT_NOT_FOUND, e, exchange)
 
     @ExceptionHandler(AccountRevokedException::class)
-    fun handleAccountRevoked(e: AccountRevokedException) = errorResponse(WpbErrorResponseCode.ACCOUNT_REVOKED, e)
+    fun handleAccountRevoked(
+        e: AccountRevokedException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.ACCOUNT_REVOKED, e, exchange)
 
     @ExceptionHandler(KeyAlreadyRegisteredException::class)
-    fun handleKeyAlreadyRegistered(e: KeyAlreadyRegisteredException): ResponseEntity<String> {
+    fun handleKeyAlreadyRegistered(
+        e: KeyAlreadyRegisteredException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return errorResponse(WpbErrorResponseCode.KEY_ALREADY_REGISTERED, e)
+        return errorResponse(WpbErrorResponseCode.KEY_ALREADY_REGISTERED, e, exchange)
     }
 
     @ExceptionHandler(RevocationCodeGenerationException::class)
-    fun handleRevocationCodeGeneration(e: RevocationCodeGenerationException) =
-        errorResponse(WpbErrorResponseCode.INTERNAL_SERVER_ERROR, e)
+    fun handleRevocationCodeGeneration(
+        e: RevocationCodeGenerationException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.INTERNAL_SERVER_ERROR, e, exchange)
+
+    @ExceptionHandler(RevocationCodeEncryptionException::class)
+    fun handleRevocationCodeEncryption(
+        e: RevocationCodeEncryptionException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.INTERNAL_SERVER_ERROR, e, exchange)
 
     @ExceptionHandler(RevocationCodeNotFoundException::class)
-    fun handleRevocationCodeNotFound(e: RevocationCodeNotFoundException) =
-        errorResponse(WpbErrorResponseCode.REVOCATION_CODE_NOT_FOUND, e)
+    fun handleRevocationCodeNotFound(
+        e: RevocationCodeNotFoundException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(WpbErrorResponseCode.REVOCATION_CODE_NOT_FOUND, e, exchange)
 
     override fun errorBody(
         code: WpbErrorResponseCode,
@@ -94,6 +130,7 @@ enum class WpbErrorResponseCode(
     MDVM_TOKEN_EXPIRED(HttpStatus.UNAUTHORIZED, "MDVM token expired"),
     SIGNATURE_VERIFICATION_FAILURE(HttpStatus.UNAUTHORIZED, "Signature verification failed"),
     MALFORMED_WIA_PUB_KEY(HttpStatus.BAD_REQUEST, "Malformed $WI_WIA_PUBK_FIELD"),
+    MALFORMED_ENC_PUB_KEY(HttpStatus.BAD_REQUEST, "Malformed $WI_WPB_ENC_PUBK_FIELD"),
     INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error"),
     ACCOUNT_NOT_FOUND(HttpStatus.NOT_FOUND, "WpbAccount not found"),
     ACCOUNT_REVOKED(HttpStatus.FORBIDDEN, "WpbAccount revoked"),

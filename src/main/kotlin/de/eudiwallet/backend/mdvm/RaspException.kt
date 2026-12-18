@@ -14,6 +14,12 @@ abstract class RaspException(
         override fun diagnosticDetails() = mapOf(MDVM_ERROR_KEY to "UnknownKey", RASP_KEY_ID to keyId)
     }
 
+    class MissingKey : RaspException("RASP key id is missing") {
+        override val internalErrorCode = InternalErrorCode.RASP_KEY_MISSING
+
+        override fun diagnosticDetails() = mapOf(MDVM_ERROR_KEY to "MissingRaspKey")
+    }
+
     class InvalidResponse : RaspException("RASP response cannot be parsed") {
         override val internalErrorCode = InternalErrorCode.RASP_RESPONSE_INVALID
 

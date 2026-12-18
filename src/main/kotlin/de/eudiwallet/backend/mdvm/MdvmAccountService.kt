@@ -9,8 +9,7 @@ import de.eudiwallet.backend.shared.messaging.PushNotificationPublisher
 import de.eudiwallet.backend.shared.messaging.WalletInstanceRevocationOutcome
 import de.eudiwallet.backend.shared.telemetry.TelemetryService
 import io.github.oshai.kotlinlogging.KotlinLogging
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
@@ -83,13 +82,20 @@ class MdvmAccountService(
         }
 
     @Suppress("TooGenericExceptionCaught")
-    fun findNonRevokedAccounts(): Flow<Result<MdvmAccount>> =
-        mdvmAccountRepository.findAllByRevokedAtIsNull().map { entity ->
-            try {
-                Result.success(entity.toDomain())
-            } catch (ex: Exception) {
-                log.warn(ex) { "Unable to decode account ${entity.mdvmWiId}" }
-                Result.failure(ex)
+    suspend fun findNonRevokedAccountsPaged(
+        after: MdvmAccountId,
+        limit: Int,
+    ): List<Pair<MdvmAccountId, Result<MdvmAccount>>> =
+        telemetryService.withSpan("MdvmAccountService.findNonRevokedAccountsPaged") {
+            mdvmAccountRepository.findNonRevokedAccountsPaged(after.id, limit).toList().map { entity ->
+                val account =
+                    try {
+                        Result.success(entity.toDomain())
+                    } catch (ex: Exception) {
+                        log.warn(ex) { "Unable to decode account ${entity.mdvmWiId}" }
+                        Result.failure(ex)
+                    }
+                MdvmAccountId(entity.mdvmWiId) to account
             }
         }
 

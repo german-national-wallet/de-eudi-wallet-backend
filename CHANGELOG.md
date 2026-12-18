@@ -1,3 +1,45 @@
+Released to sandbox/production on December 15, 2026
+# Release 21.1
+## What's Changed
+### Security & Reliability
+- Encryption in transit required: PIN session token and WPB revocation code always returned end-to-end encrypted
+- HTTP response signatures on selected WPB, RWSCA and MDVM endpoints
+- Database authentication with an EC client certificate
+- Asset lifetimes aligned with architecture concept v0.20.0
+### MDVM
+- MDVM tokens accepted only from a certificate with the MDVM Token OID
+- RASP verification required, controlled separately from integrity checks
+- MDVM token lifetime cut to 5 min
+### RWSCA
+- RWSCA v1 API removed
+- ES384 and ES512 keys supported in createKeys and signData
+### Production & Operations
+- Operations dashboard shows the deployed versions of services
+- Trace context propagated into reactive calls
+- Spring Boot 4.2.0, dependencies and base images refreshed
+
+---
+
+Released to sandbox/production on November 26, 2026
+# Release 16.6
+## What's Changed
+### Security & Reliability
+- PIN public key encrypted at rest
+- Required patch level freshness tightened from 12 to 7 months
+- HSM keys with invalid start/end dates ignored
+- Duplicate HSM keys resolved deterministically by lowest key ID
+- Minimal app version enforced for iOS
+### WIA
+- Status list cache TTL lowered to 30 min
+### Production & Operations
+- Operations dashboard extended: tabs per service and dependency, error codes, certificate and CRL expiry, key lineage
+- Tracing added for App Attestation, key rollover, CRL refresh and actuator; traces carry mdvm_wi_id
+- Some client errors no longer logged as ERROR
+- Release SBOMs uploaded to Dependency-Track
+- Dependencies and base images refreshed
+
+---
+
 # Release 16.4
 
 Released to sandbox/production on November 3, 2026

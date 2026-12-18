@@ -3,3 +3,5 @@ mdvm:
   issuer: german-national-wallet:mdvm:${deployment.environment}
   mdvm-auth-prvk-prefix: ${hsm.key-prefix}-mdvm_attestation
   mdvm-root-cert-path: ${pki.mdvm-root-cert-path}
+  mdvm-wi-auth-key-prefix: ${hsm.key-prefix}-mdvm_wi_auth
+  mdvm-wi-auth-root-cert-path: ${pki.signing-cert-path}

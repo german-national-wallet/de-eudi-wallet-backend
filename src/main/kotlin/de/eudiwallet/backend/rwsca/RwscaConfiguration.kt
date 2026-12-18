@@ -6,6 +6,7 @@ import de.eudiwallet.backend.shared.hsm.HsmKeyClass
 import de.eudiwallet.backend.shared.hsm.HsmKeyRef
 import de.eudiwallet.backend.shared.hsm.HsmProvider
 import de.eudiwallet.backend.shared.hsm.SlotConfig
+import de.eudiwallet.backend.shared.httpsignature.ResponseSignatureProfile
 import de.eudiwallet.backend.shared.keyrollover.AsymmetricSigningLineage
 import de.eudiwallet.backend.shared.keyrollover.CertifiedKey
 import de.eudiwallet.backend.shared.keyrollover.KeyRolloverMetrics
@@ -22,6 +23,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Profile
 import org.springframework.core.io.Resource
+import org.springframework.stereotype.Component
 import java.security.cert.X509Certificate
 import java.time.Duration
 
@@ -32,19 +34,24 @@ class RwscaConfiguration(
     val rwscdWteAuthKeyPrefix: String,
     val rwscdPinSymkPrefix: String,
     val rwscdAeadSymkPrefix: String,
+    val rwscdWrappedKeyAeadSymkPrefix: String,
     val rwscdAccountAeadSymkPrefix: String,
     val rwscdWteRootCertPath: Resource,
+    val rwscdWiAuthKeyPrefix: String,
+    val rwscdWiAuthRootCertPath: Resource,
     val wiSlot: SlotConfig,
     val pinEncryptionKey: String,
     val pinRetry: PinRetryConfigurationProperties = PinRetryConfigurationProperties(),
 ) {
     val rwscdWteRootCert: X509Certificate = readX509Cert(rwscdWteRootCertPath).apply { checkValidity() }
 
-    @Suppress("MagicNumber")
-    val pinSessionTokenExpireAfter: Duration = Duration.ofMinutes(5)
+    val rwscdWiAuthRootCert: X509Certificate = readX509Cert(rwscdWiAuthRootCertPath).apply { checkValidity() }
 
     @Suppress("MagicNumber")
-    val wteExpireAfter: Duration = Duration.ofMinutes(10)
+    val pinSessionTokenExpireAfter: Duration = Duration.ofMinutes(1)
+
+    @Suppress("MagicNumber")
+    val wteExpireAfter: Duration = Duration.ofMinutes(1)
 }
 
 @Suppress("MagicNumber")
@@ -58,6 +65,7 @@ data class PinRetryConfigurationProperties(
 )
 
 @Configuration
+@Suppress("TooManyFunctions")
 class RwscaKeyProvider(
     private val config: RwscaConfiguration,
     private val hsmConfiguration: HsmConfiguration,
@@ -73,7 +81,7 @@ class RwscaKeyProvider(
     fun rwscdMasterLineage(): SymmetricKeyLineage<HsmKeyRef.AesKeyRef> =
         SymmetricKeyLineage(
             "rwscd-master",
-            config.rwscdMasterKeyPrefix,
+            listOf(config.rwscdMasterKeyPrefix),
             HsmKeyClass.AesKeyWrap,
             rwscaWiHsmProvider,
             ioDispatcher,
@@ -85,9 +93,23 @@ class RwscaKeyProvider(
     fun rwscdWteAuthLineage(): AsymmetricSigningLineage =
         AsymmetricSigningLineage(
             name = "rwscd-wte-auth",
-            keyPrefix = config.rwscdWteAuthKeyPrefix,
+            keyPrefixes = listOf(config.rwscdWteAuthKeyPrefix),
             slotLabel = hsmConfiguration.slotLabel,
             trustAnchor = config.rwscdWteRootCert,
+            hsmProvider = hsmProvider,
+            s3CertChainProvider = s3CertChainProvider,
+            ioDispatcher = ioDispatcher,
+            keyRolloverMetrics = keyRolloverMetrics,
+        ).also { it.initialize() }
+
+    @Bean(RWSCD_WI_AUTH_LINEAGE)
+    @Profile("!build-docs")
+    fun rwscdWiAuthLineage(): AsymmetricSigningLineage =
+        AsymmetricSigningLineage(
+            name = "rwscd-wi-auth",
+            keyPrefixes = listOf(config.rwscdWiAuthKeyPrefix),
+            slotLabel = hsmConfiguration.slotLabel,
+            trustAnchor = config.rwscdWiAuthRootCert,
             hsmProvider = hsmProvider,
             s3CertChainProvider = s3CertChainProvider,
             ioDispatcher = ioDispatcher,
@@ -99,19 +121,19 @@ class RwscaKeyProvider(
     fun rwscdPinSymLineage(): SymmetricKeyLineage<HsmKeyRef.GenericSecretKeyRef> =
         SymmetricKeyLineage(
             "rwscd-pin-symk",
-            config.rwscdPinSymkPrefix,
+            listOf(config.rwscdPinSymkPrefix),
             HsmKeyClass.GenericSecret,
             hsmProvider,
             ioDispatcher,
             keyRolloverMetrics,
         ).also { it.initialize() }
 
-    @Bean("rwscdAeadSymLineage")
+    @Bean("rwscdWrappedKeyAeadSymLineage")
     @Profile("!build-docs")
-    fun rwscdAeadSymLineage(): SymmetricKeyLineage<HsmKeyRef.AesKeyRef> =
+    fun rwscdWrappedKeyAeadSymLineage(): SymmetricKeyLineage<HsmKeyRef.AesKeyRef> =
         SymmetricKeyLineage(
-            "rwscd-aead-symk",
-            config.rwscdAeadSymkPrefix,
+            "rwscd-wrappedkey-aead-symk",
+            listOf(config.rwscdWrappedKeyAeadSymkPrefix, config.rwscdAeadSymkPrefix),
             HsmKeyClass.AesGcm,
             hsmProvider,
             ioDispatcher,
@@ -123,7 +145,7 @@ class RwscaKeyProvider(
     fun rwscdAccountAeadSymLineage(): SymmetricKeyLineage<HsmKeyRef.AesKeyRef> =
         SymmetricKeyLineage(
             "rwscd-account-aead-symk",
-            config.rwscdAccountAeadSymkPrefix,
+            listOf(config.rwscdAccountAeadSymkPrefix),
             HsmKeyClass.AesGcm,
             hsmProvider,
             ioDispatcher,
@@ -145,11 +167,24 @@ class RwscaKeyProvider(
     @Profile("build-docs")
     fun docsRwscdPinSymKeySource(): KeySource<SymmetricKeySet> = stubSymKeySource()
 
-    @Bean("rwscdAeadSymLineage")
+    @Bean("rwscdWrappedKeyAeadSymLineage")
     @Profile("build-docs")
-    fun docsRwscdAeadSymKeySource(): KeySource<SymmetricKeySet> = stubSymKeySource()
+    fun docsRwscdWrappedKeyAeadSymKeySource(): KeySource<SymmetricKeySet> = stubSymKeySource()
 
     @Bean("rwscdAccountAeadSymLineage")
     @Profile("build-docs")
     fun docsRwscdAccountAeadSymKeySource(): KeySource<SymmetricKeySet> = stubSymKeySource()
+
+    @Bean(RWSCD_WI_AUTH_LINEAGE)
+    @Profile("build-docs")
+    fun docsRwscdWiAuthKeySource(): KeySource<CertifiedKey> = stubCertifiedKeySource()
+}
+
+const val RWSCD_WI_AUTH_LINEAGE = "rwscdWiAuthLineage"
+
+@Component
+class RwscaResponseSignature(
+    @Qualifier(RWSCD_WI_AUTH_LINEAGE) override val keySource: KeySource<CertifiedKey>,
+) : ResponseSignatureProfile {
+    override val label = RWSCA_RESPONSE_SIGNATURE_NAME
 }

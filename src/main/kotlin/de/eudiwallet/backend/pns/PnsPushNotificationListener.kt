@@ -1,5 +1,6 @@
 package de.eudiwallet.backend.pns
 
+import de.eudiwallet.backend.shared.mdvmtoken.traceMdvmWiId
 import de.eudiwallet.backend.shared.messaging.PushNotificationEvent
 import de.eudiwallet.backend.shared.telemetry.TelemetryService
 import kotlinx.coroutines.runBlocking
@@ -23,6 +24,7 @@ class PnsPushNotificationListener(
     fun onPushNotification(payload: String) {
         telemetryService.withSpanSync("PnsPushNotificationListener.onPushNotification") {
             val event = json.decodeFromString<PushNotificationEvent>(payload)
+            telemetryService.traceMdvmWiId(event.accountId)
             runBlocking { deliveryService.deliver(event) }
         }
     }

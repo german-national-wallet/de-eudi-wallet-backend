@@ -2,6 +2,7 @@
 max_line_length = 120
 ktlint_standard_chain-method-continuation = disabled
 ktlint_standard_no-wildcard-imports = disabled
+ktlint_standard_no-unused-imports = enabled
 insert_final_newline = true
 
 [*.md]

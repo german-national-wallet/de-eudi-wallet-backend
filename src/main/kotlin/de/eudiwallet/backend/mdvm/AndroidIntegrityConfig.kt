@@ -19,8 +19,7 @@ class AndroidIntegrityConfig(
     val expectedSignerFingerprints: List<String>,
     val minimalAndroidVersion: String,
     val patchLevelFreshness: Int,
-    val minimalAppVersion: Long,
-    val revocationListResource: Resource? = ClassPathResource("android/certificate-revocations.json"),
+    val minimalAppBuild: Long,
     @Suppress("MagicNumber")
     val leakedKeyListRefresh: Duration = Duration.ofHours(1),
     val vulnerableClassesResource: Resource? = ClassPathResource("android/vulnerable_device_classes.json"),

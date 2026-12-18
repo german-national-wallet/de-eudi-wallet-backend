@@ -113,20 +113,22 @@ data class AndroidDeviceInfo(
 data class IosDeviceInfo(
     val model: String,
     val hardwareModel: String?,
-    val uname: String?,
-    val osVersion: String,
     val systemVersion: String,
+    val appVersion: String? = null,
+    val appBuild: String? = null,
 ) : DeviceInfo {
     override fun loggingInfo(): Map<String, String> =
         mapOf(
             "mdvm.model" to (hardwareModel ?: model),
             "mdvm.systemVersion" to systemVersion,
+            "mdvm.appVersion" to (appVersion ?: "unknown"),
         )
 
     fun metricDimensions(): DeviceMetricDimensions =
         DeviceMetricDimensions.Ios(
             model = hardwareModel ?: model,
             systemVersion = systemVersion,
+            appVersion = appVersion,
         )
 }
 
@@ -213,6 +215,7 @@ fun AndroidAttestationDetails?.metricDimensions(): DeviceMetricDimensions =
         attestationIdDevice = this?.attestationIdDevice,
         osVersion = this?.osVersion,
         osPatchLevel = this?.osPatchLevel,
+        appVersion = this?.packageInfo?.packageVersion?.maxOrNull()?.toString(),
     )
 
 data class AndroidDeviceAttestationData(

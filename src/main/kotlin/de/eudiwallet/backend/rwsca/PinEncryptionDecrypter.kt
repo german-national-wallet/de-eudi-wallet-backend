@@ -18,14 +18,18 @@ class PinSignatureDecryptionException(
 
 const val PIN_SIGNATURE_JWE_TYPE = "rwsca-pin-signature+jwe"
 const val PIN_PUBK_JWE_TYPE = "rwsca-pin-pubk+jwe"
+const val PIN_SESSION_TOKEN_REQUEST_JWE_TYPE = "rwsca-pin-session-token-request+jwe"
 
 @Component
-class PinSignatureDecrypter(
+class PinEncryptionDecrypter(
     private val pinEncryptionKey: PinEncryptionKey,
 ) {
     fun decryptSignature(encrypted: ByteArray): ByteArray = decrypt(encrypted.decodeToString(), PIN_SIGNATURE_JWE_TYPE)
 
     fun decryptPinPubk(encrypted: String): ByteArray = decrypt(encrypted, PIN_PUBK_JWE_TYPE)
+
+    fun decryptPinSessionToken(encrypted: String): String =
+        decrypt(encrypted, PIN_SESSION_TOKEN_REQUEST_JWE_TYPE).decodeToString()
 
     private fun decrypt(
         encrypted: String,
@@ -57,7 +61,7 @@ class PinSignatureDecrypter(
         if (header.type?.type != type) reject("typ is ${header.type}")
         if (header.algorithm != JWEAlgorithm.ECDH_ES) reject("alg is not ECDH-ES")
         if (header.encryptionMethod != EncryptionMethod.A256GCM) reject("enc is not A256GCM")
-        if (header.keyID != PIN_ENCRYPTION_KID) reject("kid is unknown")
+        if (header.keyID != PIN_ENCRYPTION_KID) throw UnknownEncryptionKidException(type)
         if (header.compressionAlgorithm != null) reject("is compressed")
         if (!header.criticalParams.isNullOrEmpty()) reject("has critical parameters")
     }

@@ -23,10 +23,10 @@ const val ANDROID_KEY_ATTESTATION_EXAMPLE = """["<base64-encoded-certificate-1>"
 const val IOS_DEVICE_INFO_EXAMPLE = """
     {
         "systemVersion": "26.3",
-        "uname": "",
         "model": "iPhone",
         "hardwareModel": "iPhone15,3",
-        "osVersion": "Version 26.3 (Build 23D127)"
+        "appVersion": "0.6.1",
+        "appBuild": "260"
     }
 """
 
@@ -73,6 +73,12 @@ private const val LEAKED_KEY_NOT_FOUND =
     """| 404 | `LEAKED_KEY_NOT_FOUND` | No leaked Android key with this serial |"""
 private const val LEAKED_KEY_CONFLICT =
     """| 409 | `LEAKED_KEY_CONFLICT` | Leaked keys are already stored |"""
+private const val REVOCATION_JOB_NOT_FOUND =
+    """| 404 | `REVOCATION_JOB_NOT_FOUND` | No device class revocation job with this id |"""
+private const val NO_REVOCATION_JOB_YET =
+    """| 404 | `REVOCATION_JOB_NOT_FOUND` | No device class revocation job has started yet |"""
+private const val REVOCATION_JOB_IN_PROGRESS =
+    """| 409 | `REVOCATION_JOB_IN_PROGRESS` | A job is already in progress; `Location` points at it |"""
 private const val GENERIC_BAD_REQUEST = """| 400 | `BAD_REQUEST` | Bad request |"""
 private const val SIGNATURE_VERIFICATION_FAILURE =
     """| 401 | `SIGNATURE_VERIFICATION_FAILURE` | HTTP message signature verification failed |"""
@@ -227,13 +233,42 @@ internal const val REVOKE_VULNERABLE_DEVICE_CLASSES_DOCS = """
 No signatures required. Not exposed to Wallet Instances: the gateway uses special authentication for it — an operations
 endpoint.
 
-Verifies the stored device data of every non-revoked account against the configured vulnerable device class lists and
-revokes accounts which have unfixable vulnerabilities.
+Starts a background job that verifies the stored device data of every non-revoked account against the configured
+vulnerable device class lists and revokes accounts which have unfixable vulnerabilities. Answers
+202. `Location` response header gives url of a the job.
 
 | HTTP Status | Error Code | Description |
 |---|---|---|
 $GENERIC_BAD_REQUEST
+$REVOCATION_JOB_IN_PROGRESS
 $MESSAGING_UNAVAILABLE
+$INTERNAL_SERVER_ERROR
+$DB_UNAVAILABLE
+"""
+
+internal const val GET_REVOCATION_JOB_DOCS = """
+No signatures required. Not exposed to Wallet Instances: the gateway uses special authentication for it — an operations
+endpoint.
+
+A device class revocation job statistics.
+
+| HTTP Status | Error Code | Description |
+|---|---|---|
+$GENERIC_BAD_REQUEST
+$REVOCATION_JOB_NOT_FOUND
+$INTERNAL_SERVER_ERROR
+$DB_UNAVAILABLE
+"""
+
+internal const val GET_LATEST_REVOCATION_JOB_DOCS = """
+No signatures required. Not exposed to Wallet Instances: the gateway uses special authentication for it — an operations
+endpoint.
+
+The most recently started device class revocation job.
+
+| HTTP Status | Error Code | Description |
+|---|---|---|
+$NO_REVOCATION_JOB_YET
 $INTERNAL_SERVER_ERROR
 $DB_UNAVAILABLE
 """

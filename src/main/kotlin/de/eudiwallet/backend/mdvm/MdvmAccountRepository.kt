@@ -31,6 +31,8 @@ private const val MDVM_ACCOUNT_ID_PARAM = "mdvm_account_id"
 private const val DEVICE_CLASS_PARAM = "device_class"
 private const val ANDROID_ATTESTATION_DETAILS_PARAM = "android_attestation_details"
 private const val IOS_DEVICECHECK_ASSERTION_PARAM = "ios_devicecheck_assertion"
+private const val AFTER_PARAM = "after"
+private const val LIMIT_PARAM = "limit"
 
 enum class DeviceType {
     ANDROID,
@@ -93,7 +95,18 @@ interface MdvmAccountRepository : CoroutineCrudRepository<MdvmAccountEntity, UUI
         @Param(MDVM_ACCOUNT_ID_PARAM) mdvmWiId: UUID,
     )
 
-    fun findAllByRevokedAtIsNull(): Flow<MdvmAccountEntity>
+    @Query(
+        """
+        SELECT * FROM $DEVICE_ACCOUNT_TABLE
+        WHERE $REVOKED_AT_COLUMN IS NULL AND $MDVM_WI_ID_COLUMN > :$AFTER_PARAM
+        ORDER BY $MDVM_WI_ID_COLUMN
+        LIMIT :$LIMIT_PARAM
+    """,
+    )
+    fun findNonRevokedAccountsPaged(
+        @Param(AFTER_PARAM) after: UUID,
+        @Param(LIMIT_PARAM) limit: Int,
+    ): Flow<MdvmAccountEntity>
 
     @Modifying
     @Query(

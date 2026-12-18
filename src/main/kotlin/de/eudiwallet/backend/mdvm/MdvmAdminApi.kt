@@ -1,11 +1,8 @@
 package de.eudiwallet.backend.mdvm
 
 import at.asitplus.attestation.android.AndroidRevocationList
-import com.nimbusds.jwt.SignedJWT
+import de.eudiwallet.backend.shared.json.fromPostgresJson
 import de.eudiwallet.backend.shared.messaging.MessagingUnavailableException
-import de.eudiwallet.backend.shared.messaging.Module
-import de.eudiwallet.backend.shared.messaging.RevocationReason
-import de.eudiwallet.backend.shared.messaging.WalletInstanceRevocationEvent
 import de.eudiwallet.backend.shared.messaging.WalletInstanceRevocationPublisher
 import de.eudiwallet.backend.shared.telemetry.TelemetryService
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -20,25 +17,34 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
-import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
+import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
-import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseBody
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ServerWebInputException
-import java.text.ParseException
-import java.time.Instant
+import java.net.URI
+import java.security.Principal
 import java.util.UUID
 
 const val DRY_RUN_PARAM = "dryRun"
+const val JOB_ID_FIELD = "job_id"
+const val DRY_RUN_FIELD = "dry_run"
+const val STARTED_BY_FIELD = "started_by"
+const val STARTED_AT_FIELD = "started_at"
+const val HEARTBEAT_AT_FIELD = "heartbeat_at"
+const val FINISHED_AT_FIELD = "finished_at"
+const val ERROR_FIELD = "error"
+const val STATISTICS_FIELD = "statistics"
+const val STALE_FIELD = "stale"
+const val REVOCATIONS_FAILED_FIELD = "revocations_failed"
 const val ACCOUNTS_CHECKED_FIELD = "accounts_checked"
 const val ACCOUNTS_SKIPPED_FIELD = "accounts_skipped"
 const val ACCOUNTS_AFFECTED_FIELD = "accounts_affected"
@@ -62,9 +68,6 @@ private const val MAX_LEAKED_KEY_COMMENT_LENGTH = 1000
 
 private const val SERIAL_PATTERN = "^[0-9a-fA-F]{1,64}$"
 private val SERIAL_REGEX = Regex(SERIAL_PATTERN)
-
-private const val BEARER_PREFIX = "Bearer "
-private const val USERNAME_CLAIM = "preferred_username"
 
 @Serializable
 data class VulnerableDeviceClassStatistic(
@@ -99,9 +102,49 @@ data class VulnerableDeviceClassRevocationResponse(
     @SerialName(REVOCATIONS_PUBLISHED_FIELD)
     @Schema(description = "Revocation events published for affected accounts; always 0 for a dry run")
     val revocationsPublished: Int,
+    @SerialName(REVOCATIONS_FAILED_FIELD)
+    @Schema(description = "Revocation events that failed to publish; always 0 for a dry run")
+    val revocationsFailed: Int = 0,
     @SerialName(AFFECTED_DEVICE_CLASSES_FIELD)
     @Schema(description = "Affected accounts per vulnerable device class entry")
     val affectedDeviceClasses: List<VulnerableDeviceClassStatistic>,
+)
+
+@Serializable
+data class RevocationJobResponse(
+    @SerialName(JOB_ID_FIELD)
+    @Schema(description = "Identifier of the job")
+    val jobId: String,
+    @SerialName(STATUS_FIELD)
+    @Schema(
+        description =
+            "RUNNING until the scan ends; FAILED also when abandoned, interrupted, or revocations failed to publish",
+    )
+    val status: RevocationJobStatus,
+    @SerialName(DRY_RUN_FIELD)
+    @Schema(description = "True - only report; false - revoke")
+    val dryRun: Boolean,
+    @SerialName(STARTED_BY_FIELD)
+    @Schema(description = "Who started the job")
+    val startedBy: String,
+    @SerialName(STARTED_AT_FIELD)
+    @Schema(description = "When the job started", format = "date-time", example = EXAMPLE_INSTANT)
+    val startedAt: String,
+    @SerialName(HEARTBEAT_AT_FIELD)
+    @Schema(description = "Last progress of the job", format = "date-time", example = EXAMPLE_INSTANT)
+    val heartbeatAt: String,
+    @SerialName(FINISHED_AT_FIELD)
+    @Schema(description = "When the job ended; empty if still running", format = "date-time", example = EXAMPLE_INSTANT)
+    val finishedAt: String? = null,
+    @SerialName(ERROR_FIELD)
+    @Schema(description = "Why a FAILED job failed")
+    val error: String? = null,
+    @SerialName(STATISTICS_FIELD)
+    @Schema(description = "Statistics")
+    val statistics: VulnerableDeviceClassRevocationResponse,
+    @SerialName(STALE_FIELD)
+    @Schema(description = "RUNNING without a heartbeat for a long time")
+    val stale: Boolean = false,
 )
 
 @Serializable
@@ -156,8 +199,7 @@ data class AndroidLeakedKeyEntry(
 @Tag(name = "mdvm-admin", description = "MDVM administrative operations")
 @ConditionalOnProperty(prefix = "mdvm", name = ["enabled"], havingValue = "true")
 class MdvmAdminApi(
-    private val mdvmService: MdvmService,
-    private val mdvmAccountService: MdvmAccountService,
+    private val revocationRunner: DeviceClassRevocationRunner,
     private val telemetryService: TelemetryService,
     private val revocationPublisherProvider: ObjectProvider<WalletInstanceRevocationPublisher>,
     private val androidLeakedKeyService: AndroidLeakedKeyService,
@@ -165,36 +207,45 @@ class MdvmAdminApi(
     private val log = KotlinLogging.logger {}
 
     @Operation(
-        summary = "Revoke accounts of vulnerable device classes",
+        summary = "Start a revocation job over vulnerable device classes",
         description = REVOKE_VULNERABLE_DEVICE_CLASSES_DOCS,
     )
     @PostMapping("/revokeDeviceClasses")
-    @ResponseBody
+    @ResponseStatus(HttpStatus.ACCEPTED)
     suspend fun revokeVulnerableDeviceClasses(
-        @Parameter(hidden = true) @RequestHeader(HttpHeaders.AUTHORIZATION) authorization: String,
+        admin: Principal,
         @Parameter(description = "True (default) - only report; false - revoke")
         @RequestParam(DRY_RUN_PARAM, defaultValue = "true") dryRun: Boolean,
-    ): VulnerableDeviceClassRevocationResponse =
+    ): ResponseEntity<RevocationJobResponse> =
         telemetryService.withSpan("MdvmAdminApi.revokeVulnerableDeviceClasses") {
-            val revokedBy = authorization.adminUsername()
+            val startedBy = admin.name
             val publisher =
                 if (dryRun) {
                     null
                 } else {
                     revocationPublisherProvider.getIfAvailable() ?: throw MessagingUnavailableException()
                 }
-            if (!dryRun) log.info { "Device class revocation run started by $revokedBy" }
+            val job = revocationRunner.start(dryRun, startedBy, publisher)
+            if (!dryRun) log.info { "Device class revocation job ${job.id} started by $startedBy" }
+            ResponseEntity.accepted().location(revocationJobLocation(job.id)).body(job.toResponse(stale = false))
+        }
 
-            val statistics = Statistics()
-            mdvmAccountService.findNonRevokedAccounts().collect { decoded ->
-                val outcome = decoded.fold(::scanDeviceClass) { DeviceClassScanOutcome.Skipped }
-                val published =
-                    outcome.needRevocation() && publisher != null && publishRevocation(publisher, decoded.getOrThrow())
-                statistics.add(outcome, published)
-            }
-            statistics.toResponse().also {
-                if (!dryRun) log.info { "${it.revocationsPublished} device class revocations published by $revokedBy" }
-            }
+    @Operation(summary = "Get a device class revocation job", description = GET_REVOCATION_JOB_DOCS)
+    @GetMapping("/revokeDeviceClasses/jobs/{$JOB_ID_FIELD}")
+    @ResponseBody
+    suspend fun getRevocationJob(
+        @PathVariable(JOB_ID_FIELD) jobId: UUID,
+    ): RevocationJobResponse =
+        telemetryService.withSpan("MdvmAdminApi.getRevocationJob") {
+            revocationRunner.find(jobId).let { it.toResponse(revocationRunner.isStale(it)) }
+        }
+
+    @Operation(summary = "Get the latest device class revocation job", description = GET_LATEST_REVOCATION_JOB_DOCS)
+    @GetMapping("/revokeDeviceClasses/jobs/latest")
+    @ResponseBody
+    suspend fun getLatestRevocationJob(): RevocationJobResponse =
+        telemetryService.withSpan("MdvmAdminApi.getLatestRevocationJob") {
+            revocationRunner.findLatest().let { it.toResponse(revocationRunner.isStale(it)) }
         }
 
     @Operation(summary = "List leaked Android keys", description = LIST_ANDROID_LEAKED_KEYS_DOCS)
@@ -210,11 +261,11 @@ class MdvmAdminApi(
     @ResponseStatus(HttpStatus.CREATED)
     @ResponseBody
     suspend fun addAndroidLeakedKeys(
-        @Parameter(hidden = true) @RequestHeader(HttpHeaders.AUTHORIZATION) authorization: String,
+        admin: Principal,
         @Valid @RequestBody request: AndroidLeakedKeyAddRequest,
     ): AndroidLeakedKeyListResponse =
         telemetryService.withSpan("MdvmAdminApi.addAndroidLeakedKeys") {
-            val addedBy = authorization.adminUsername()
+            val addedBy = admin.name
             val keys = request.entries.map { AndroidLeakedKey(it.serial, it.status, it.reason, it.comment, addedBy) }
             AndroidLeakedKeyListResponse(androidLeakedKeyService.add(keys).map { it.toResponse() })
         }
@@ -223,135 +274,15 @@ class MdvmAdminApi(
     @DeleteMapping("/androidLeakedKeys/{$SERIAL_FIELD}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     suspend fun removeAndroidLeakedKey(
-        @Parameter(hidden = true) @RequestHeader(HttpHeaders.AUTHORIZATION) authorization: String,
+        admin: Principal,
         @Parameter(description = "Hexadecimal certificate serial, normalized before lookup", example = EXAMPLE_SERIAL)
         @PathVariable(SERIAL_FIELD) serial: String,
     ) = telemetryService.withSpan("MdvmAdminApi.removeAndroidLeakedKey") {
-        val removedBy = authorization.adminUsername()
+        val removedBy = admin.name
         if (!SERIAL_REGEX.matches(serial)) throw ServerWebInputException("$SERIAL_FIELD must be hexadecimal")
         androidLeakedKeyService.remove(serial)
         log.info { "Leaked Android key ${serial.normalizeSerial()} removed by $removedBy" }
     }
-
-    private fun scanDeviceClass(account: MdvmAccount): DeviceClassScanOutcome =
-        try {
-            val vulnerability =
-                when (account.deviceType) {
-                    DeviceType.ANDROID -> {
-                        val details = account.androidDeviceAttestation ?: return DeviceClassScanOutcome.Skipped
-                        mdvmService.findAndroidVulnerableDeviceClass(details)?.first?.let {
-                            VulnerabilityRef(account.deviceType, it.id, it.classification)
-                        }
-                    }
-
-                    DeviceType.IOS -> {
-                        mdvmService.findIosVulnerableDeviceClass(account.iosDeviceClass())?.first?.let {
-                            VulnerabilityRef(account.deviceType, it.id, it.classification)
-                        }
-                    }
-                }
-            vulnerability?.let { DeviceClassScanOutcome.Affected(it) } ?: DeviceClassScanOutcome.NotAffected
-        } catch (ex: MdvmException) {
-            log.warn(ex) { "Unable to evaluate the device class of account ${account.mdvmAccountId}" }
-            DeviceClassScanOutcome.Skipped
-        }
-
-    private suspend fun publishRevocation(
-        publisher: WalletInstanceRevocationPublisher,
-        account: MdvmAccount,
-    ): Boolean =
-        try {
-            publisher.publish(account.toRevocationEvent())
-            true
-        } catch (ex: MessagingUnavailableException) {
-            log.error(ex) { "Failed to publish account revocation event for ${account.mdvmAccountId}" }
-            false
-        }
-}
-
-private data class VulnerabilityRef(
-    val deviceType: DeviceType,
-    val vulnerabilityId: String,
-    val classification: VulnerabilityClassification,
-)
-
-private sealed interface DeviceClassScanOutcome {
-    fun needRevocation(): Boolean
-
-    data object Skipped : DeviceClassScanOutcome {
-        override fun needRevocation(): Boolean = false
-    }
-
-    data object NotAffected : DeviceClassScanOutcome {
-        override fun needRevocation(): Boolean = false
-    }
-
-    data class Affected(
-        val vulnerability: VulnerabilityRef,
-    ) : DeviceClassScanOutcome {
-        override fun needRevocation(): Boolean = vulnerability.classification == VulnerabilityClassification.UNFIXABLE
-    }
-}
-
-private class Statistics {
-    private var accountsChecked = 0
-    private var accountsSkipped = 0
-    private var revocationsPublished = 0
-    private val affectedAccounts = linkedMapOf<VulnerabilityRef, Int>()
-
-    fun add(
-        outcome: DeviceClassScanOutcome,
-        published: Boolean,
-    ) {
-        accountsChecked++
-        if (published) revocationsPublished++
-        when (outcome) {
-            DeviceClassScanOutcome.Skipped -> {
-                accountsSkipped++
-            }
-
-            DeviceClassScanOutcome.NotAffected -> {
-            }
-
-            is DeviceClassScanOutcome.Affected -> {
-                affectedAccounts.merge(outcome.vulnerability, 1, Int::plus)
-            }
-        }
-    }
-
-    fun toResponse() =
-        VulnerableDeviceClassRevocationResponse(
-            accountsChecked = accountsChecked,
-            accountsSkipped = accountsSkipped,
-            accountsAffectedFixable = accountsAffected(VulnerabilityClassification.FIXABLE),
-            accountsAffectedUnfixable = accountsAffected(VulnerabilityClassification.UNFIXABLE),
-            revocationsPublished = revocationsPublished,
-            affectedDeviceClasses =
-                affectedAccounts.map { (vulnerability, count) ->
-                    VulnerableDeviceClassStatistic(
-                        vulnerability.deviceType,
-                        vulnerability.vulnerabilityId,
-                        vulnerability.classification,
-                        count,
-                    )
-                },
-        )
-
-    private fun accountsAffected(classification: VulnerabilityClassification) =
-        affectedAccounts.filterKeys { it.classification == classification }.values.sum()
-}
-
-private fun String.adminUsername(): String {
-    val username =
-        try {
-            SignedJWT.parse(removePrefix(BEARER_PREFIX)).jwtClaimsSet.getStringClaim(USERNAME_CLAIM)
-        } catch (ex: ParseException) {
-            throw ServerWebInputException("${HttpHeaders.AUTHORIZATION} must carry an ID token", null, ex)
-        }
-    if (username.isNullOrBlank()) {
-        throw ServerWebInputException("${HttpHeaders.AUTHORIZATION} ID token lacks $USERNAME_CLAIM")
-    }
-    return username
 }
 
 private fun AndroidLeakedKey.toResponse() =
@@ -366,11 +297,18 @@ private fun AndroidLeakedKey.toResponse() =
         }.toString(),
     )
 
-private fun MdvmAccount.toRevocationEvent() =
-    WalletInstanceRevocationEvent(
-        eventId = UUID.randomUUID().toString(),
-        mdvmWiId = mdvmAccountId.id,
-        occurredAt = Instant.now().toString(),
-        source = Module.MDVM.name,
-        reason = RevocationReason.MDVM_REVOKE.name,
+internal fun revocationJobLocation(jobId: UUID) = URI.create("revokeDeviceClasses/jobs/$jobId")
+
+private fun DeviceClassRevocationJobEntity.toResponse(stale: Boolean) =
+    RevocationJobResponse(
+        jobId = id.toString(),
+        status = status,
+        dryRun = dryRun,
+        startedBy = startedBy,
+        startedAt = startedAt.toString(),
+        heartbeatAt = heartbeatAt.toString(),
+        finishedAt = finishedAt?.toString(),
+        error = error,
+        statistics = statistics.fromPostgresJson(),
+        stale = stale,
     )

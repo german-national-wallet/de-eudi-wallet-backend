@@ -9,7 +9,8 @@ private const val CHALLENGE_LENGTH = 32
 @Component
 @Suppress("UnusedParameter")
 class RaspVerifier(
-    config: MdvmConfiguration,
+    private val config: MdvmConfiguration,
+    private val mdvmMetrics: MdvmMetrics,
 ) {
     private val keyIds = config.raspKeys.map { it.id }.toSet()
     private val random = SecureRandom()
@@ -23,12 +24,16 @@ class RaspVerifier(
     }
 
     fun verifyResponse(
-        keyId: String?,
+        rawKeyId: String?,
         authChallenge: String,
-        response: String?,
-        skipIntegrityChecks: SkipIntegrityChecks,
+        rawResponse: String?,
+        deviceType: DeviceType,
     ) {
-        if (keyId == null || skipIntegrityChecks.skipKeyAttestation) return
+        val keyId = rawKeyId?.ifEmpty { null }
+        val response = rawResponse?.ifEmpty { null }
+        mdvmMetrics.countRaspKeyUsed(keyId, deviceType)
+        if (keyId == null && response == null && !config.requireRaspVerification) return
+        if (keyId == null) throw RaspException.MissingKey()
         if (response == null) throw RaspException.InvalidResponse()
         requireKnown(keyId)
     }

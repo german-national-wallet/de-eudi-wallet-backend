@@ -1,5 +1,6 @@
 package de.eudiwallet.backend.shared.keyrollover
 
+import de.eudiwallet.backend.shared.crypto.commonName
 import de.eudiwallet.backend.shared.hsm.HsmKey
 import de.eudiwallet.backend.shared.hsm.HsmKeyId
 import de.eudiwallet.backend.shared.telemetry.walletGaugeBuilder
@@ -7,6 +8,7 @@ import io.opentelemetry.api.common.AttributeKey.stringKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.Meter
 import org.springframework.stereotype.Component
+import java.security.cert.X509Certificate
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.ConcurrentHashMap
@@ -23,6 +25,7 @@ class KeyRolloverMetrics(
 
     private val primaryKeyExpiryByLineage = ConcurrentHashMap<String, DatedKey>()
     private val nextKeyStartByLineage = ConcurrentHashMap<String, DatedKey>()
+    private val certificatesByLineage = ConcurrentHashMap<String, List<X509Certificate>>()
 
     init {
         meter.daysUntilGauge(
@@ -35,6 +38,27 @@ class KeyRolloverMetrics(
             "Days until the next key of a lineage is scheduled to become primary",
             nextKeyStartByLineage,
         )
+        meter.walletGaugeBuilder(
+            "certificate_time_to_expiry",
+            "Days until each certificate of a lineage's held chain, its pinned root included, expires",
+        ).ofLongs()
+            .setUnit("d")
+            .buildWithCallback { measurement ->
+                certificatesByLineage.forEach { (lineage, path) ->
+                    path.forEachIndexed { index, certificate ->
+                        measurement.record(
+                            ChronoUnit.DAYS.between(LocalDate.now(), certificate.notAfter.toInstant().lastUsableDay()),
+                            Attributes
+                                .builder()
+                                .put("lineage", lineage)
+                                .put("position", position(index, path.lastIndex))
+                                .put("subject", certificate.subjectX500Principal.commonName())
+                                .put("serial", certificate.serialNumber.toString(HEX))
+                                .build(),
+                        )
+                    }
+                }
+            }
     }
 
     fun setPrimaryKeyExpiryDate(
@@ -43,6 +67,13 @@ class KeyRolloverMetrics(
         expiryDate: LocalDate,
     ) {
         primaryKeyExpiryByLineage[lineage] = DatedKey(key.keyId, key.label, expiryDate)
+    }
+
+    fun setCertificates(
+        lineage: String,
+        path: List<X509Certificate>,
+    ) {
+        certificatesByLineage[lineage] = path
     }
 
     fun setNextKey(
@@ -78,4 +109,15 @@ class KeyRolloverMetrics(
                 )
             }
         }
+}
+
+private const val HEX = 16
+
+private fun position(
+    index: Int,
+    lastIndex: Int,
+) = when (index) {
+    0 -> "leaf"
+    lastIndex -> "root"
+    else -> "intermediate"
 }

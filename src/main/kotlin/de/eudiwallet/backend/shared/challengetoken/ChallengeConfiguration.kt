@@ -20,7 +20,7 @@ class ChallengeConfiguration(
     val symkPrefix: String,
 ) {
     @Suppress("MagicNumber")
-    val challengeExpireAfter: Duration = Duration.ofMinutes(5)
+    val challengeExpireAfter: Duration = Duration.ofMinutes(1)
 }
 
 @Configuration
@@ -35,7 +35,7 @@ class ChallengeKeyProvider(
     fun challengeSymkLineage(): SymmetricKeyLineage<HsmKeyRef.GenericSecretKeyRef> =
         SymmetricKeyLineage(
             "challenge-symk",
-            config.symkPrefix,
+            listOf(config.symkPrefix),
             HsmKeyClass.GenericSecret,
             hsmProvider,
             ioDispatcher,

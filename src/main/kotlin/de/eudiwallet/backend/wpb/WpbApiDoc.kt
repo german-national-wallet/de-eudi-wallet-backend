@@ -10,6 +10,8 @@ internal const val WIA_EXAMPLE =
         "client_status: {status: {status_list: {uri, idx}}, exp}, " +
         "wallet_name, wallet_link, wallet_version, wallet_solution_certification_information, iat, exp}."
 internal const val REVOCATION_CODE_EXAMPLE = "rev1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v"
+internal const val REVOCATION_CODE_JWE_EXAMPLE =
+    "Header {typ: $REVOCATION_CODE_JWE_TYPE, alg: ECDH-ES, enc: A256GCM, epk}; payload: <Bech32-encoded revocation code>."
 
 private const val CHALLENGE_VERIFICATION_FAILURE =
     """| 400 | `CHALLENGE_VERIFICATION_FAILURE` | Invalid WPB challenge |"""
@@ -17,6 +19,8 @@ private const val CHALLENGE_EXPIRED =
     """| 400 | `CHALLENGE_EXPIRED` | Expired WPB challenge |"""
 private const val MALFORMED_WIA_PUB_KEY =
     """| 400 | `MALFORMED_WIA_PUB_KEY` | Provided WIA public key is malformed or not a valid EC key |"""
+private const val MALFORMED_ENC_PUB_KEY =
+    """| 400 | `MALFORMED_ENC_PUB_KEY` | Provided `wi_wpb_enc_pubk` is malformed or not a valid EC key |"""
 private const val MDVM_TOKEN_VERIFICATION_FAILURE =
     """| 401 | `MDVM_TOKEN_VERIFICATION_FAILURE` | Invalid MDVM token |"""
 private const val MDVM_TOKEN_EXPIRED =
@@ -51,7 +55,9 @@ $HSM_UNAVAILABLE
 """
 
 internal const val REGISTER_DOCS = """
-Requires signature component `wpb-auth-sig` containing @method, @path, header(auth-challenge), header (mdvm-token)
+Requires signature component `wpb-auth-sig` containing: @method, @path, header(auth-challenge), header(mdvm-token), header(content-digest)
+
+`wpb_wi_revocation_code` is returned as a JWE compact serialization, encrypted with `wi_wpb_enc_pubk`.
 
 Registration is single-shot per MDVM account. Registering again while a WPB account exists for it — active or
 revoked — is rejected with 409 `KEY_ALREADY_REGISTERED`. Only deleting a non-revoked account reopens registration; a
@@ -64,7 +70,10 @@ $CHALLENGE_EXPIRED
 $MDVM_TOKEN_VERIFICATION_FAILURE
 $MDVM_TOKEN_EXPIRED
 $SIGNATURE_VERIFICATION_FAILURE
+$WRONG_CONTENT_DIGEST
+$CONTENT_LENGTH_EXCEEDED
 $GENERIC_BAD_REQUEST
+$MALFORMED_ENC_PUB_KEY
 $KEY_ALREADY_REGISTERED
 $INTERNAL_SERVER_ERROR
 $DB_UNAVAILABLE

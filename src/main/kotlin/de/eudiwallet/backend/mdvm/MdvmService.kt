@@ -339,10 +339,10 @@ class MdvmService(
         if (packageInfo?.packageName == null || packageInfo.packageName.none { it in expectedPackageNames }) {
             throw AndroidKeyAttestationException.PackageNameMismatch(packageInfo?.packageName, expectedPackageNames)
         }
-        val minimalAppVersion = androidConfig.minimalAppVersion
+        val minimalAppBuild = androidConfig.minimalAppBuild
         val appVersion = packageInfo.packageVersion
-        if (appVersion == null || appVersion.all { it.toLong() < minimalAppVersion }) {
-            throw AndroidKeyAttestationException.MinimalAppVersionViolation(appVersion, minimalAppVersion)
+        if (appVersion == null || appVersion.all { it.toLong() < minimalAppBuild }) {
+            throw AndroidKeyAttestationException.MinimalAppVersionViolation(appVersion, minimalAppBuild)
         }
         val expectedSignatureDigests =
             androidConfig.expectedSignerFingerprints.map {
@@ -480,11 +480,25 @@ class MdvmService(
         requestedDeviceClass: IosDeviceInfo,
         storedDeviceClass: IosDeviceInfo?,
     ) {
+        verifyIosAppVersion(requestedDeviceClass)
         verifyIosVersion(requestedDeviceClass)
         if (storedDeviceClass != null) {
             verifyIosDevicePlausibility(requestedDeviceClass, storedDeviceClass)
         }
         verifyIosVulnerableDeviceClass(requestedDeviceClass)
+    }
+
+    private fun verifyIosAppVersion(requestedDeviceClass: IosDeviceInfo) {
+        val reportedAppVersion = requestedDeviceClass.appVersion ?: return
+        val minimalAppVersion = iosConfig.parsedMinimalAppVersion
+        val appVersion = reportedAppVersion.parsedAppVersionOrNull()
+        if (appVersion == null || appVersion.isLowerThan(minimalAppVersion)) {
+            throw IosKeyAttestationException.MinimalAppVersionViolation(
+                reportedAppVersion,
+                requestedDeviceClass.appBuild,
+                minimalAppVersion.originalValue,
+            )
+        }
     }
 
     private fun verifyIosVersion(requestedDeviceClass: IosDeviceInfo) {
@@ -533,7 +547,29 @@ class MdvmService(
                 storedDeviceClass.systemVersion,
             )
         }
+        verifyIosAppVersionPlausibility(requestedDeviceClass, storedDeviceClass)
     }
+
+    private fun verifyIosAppVersionPlausibility(
+        requestedDeviceClass: IosDeviceInfo,
+        storedDeviceClass: IosDeviceInfo,
+    ) {
+        val storedAppVersion = storedDeviceClass.appVersion?.parsedAppVersionOrNull() ?: return
+        val appVersion = requestedDeviceClass.appVersion?.parsedAppVersionOrNull()
+        if (appVersion == null || appVersion.isLowerThan(storedAppVersion)) {
+            throw IosKeyAttestationException.AppVersionDecrease(
+                requestedDeviceClass.appVersion,
+                storedDeviceClass.appVersion,
+            )
+        }
+    }
+
+    private fun String.parsedAppVersionOrNull(): Semver? =
+        try {
+            Semver(this, Semver.SemverType.LOOSE)
+        } catch (_: SemverException) {
+            null
+        }
 
     private fun IosDeviceInfo.parsedSystemVersion(): Semver {
         if (systemVersion.isBlank()) {

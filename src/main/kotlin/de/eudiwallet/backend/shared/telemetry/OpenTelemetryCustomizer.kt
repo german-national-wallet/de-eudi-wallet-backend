@@ -2,14 +2,11 @@ package de.eudiwallet.backend.shared.telemetry
 
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.opentelemetry.api.common.AttributeKey
-import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.context.Context
-import io.opentelemetry.contrib.sampler.RuleBasedRoutingSampler
 import io.opentelemetry.sdk.autoconfigure.spi.AutoConfigurationCustomizerProvider
 import io.opentelemetry.sdk.trace.ReadWriteSpan
 import io.opentelemetry.sdk.trace.ReadableSpan
 import io.opentelemetry.sdk.trace.SpanProcessor
-import io.opentelemetry.semconv.UrlAttributes
 import jakarta.annotation.PostConstruct
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
@@ -33,12 +30,6 @@ class OpenTelemetryCustomizer {
     @Bean
     fun otelCustomizer(telemetryConfig: TelemetryConfig): AutoConfigurationCustomizerProvider =
         AutoConfigurationCustomizerProvider { autoConfigurationCustomizer ->
-            autoConfigurationCustomizer.addSamplerCustomizer { fallback, _ ->
-                RuleBasedRoutingSampler.builder(SpanKind.SERVER, fallback)
-                    .drop(UrlAttributes.URL_PATH, "^/actuator")
-                    .build()
-            }
-
             autoConfigurationCustomizer.addTracerProviderCustomizer { tracerProviderBuilder, _ ->
                 if (telemetryConfig.filterIpAttributes) {
                     tracerProviderBuilder.addSpanProcessor(

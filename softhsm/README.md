@@ -34,10 +34,12 @@ softhsm/
   generated/           # absent in a fresh clone
     softhsm2.conf      # SoftHSM config selecting the token store below; export it as SOFTHSM2_CONF
     tokens/            # this working copy's token store (the TEST_SLOT and its keys live here, not system-wide)
-    dev-pki/roots/     # nw-root.pem, mdvm-root.pem: the roots the `dev-pki` profile pins (`DEV_PKI_DIR`)
+    dev-pki/roots/     # nw-root.pem, mdvm-root.pem, response-signature-root.pem: the roots the `dev-pki` profile
+                       # pins (`DEV_PKI_DIR`)
     dev-pki/chains/    # leaf -> root chains seeded into the simulated S3 bucket: MDVM attestation under
-                       # mdvm-root, WIA, WTE and status list under nw-root
-    dev-pki/crls/      # nw-root.crl, mdvm-root.crl: each root's empty CRL, named by its leaves' CRL distribution point
+                       # mdvm-root, WIA, WTE and status list under nw-root, the three response signature keys under
+                       # response-signature-root
+    dev-pki/crls/      # each root's empty CRL, named by its leaves' CRL distribution point
 ```
 
 Nothing under `generated/` is committed, and none of it reaches a deployed stage: those pin the real PKI through the
@@ -53,7 +55,7 @@ python3 softhsm/gen-keys.py
 
 Writes a SoftHSM config with a private token store, initialises the slot in it and generates the symmetric keys and EC
 P-256 keypairs on the token, with the attribute template of the real HSM keys. No key material exists outside the token.
-It then mints the two dev roots, an empty CRL per root and the leaf chains that wrap the keypairs' public keys; the
+It then mints the three dev roots, an empty CRL per root and the leaf chains that wrap the keypairs' public keys; the
 roots' private keys are discarded. It refuses to run while `generated/` exists, and removes it again if it fails: delete
 `generated/` to start over (this also drops the slot), run the generator again, then re-run
 `docker compose up -d s3-init` so the bucket holds the new chains, and rebuild the compose images

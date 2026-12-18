@@ -13,6 +13,11 @@ import com.nimbusds.jwt.SignedJWT
 import de.eudiwallet.backend.shared.crl.CrlCache
 import de.eudiwallet.backend.shared.crypto.BOUNCY_CASTLE_PROVIDER
 import de.eudiwallet.backend.shared.crypto.x509CertificateFactory
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.x509.CertificatePolicies
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
+import java.io.IOException
 import java.security.InvalidAlgorithmParameterException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.X509Certificate
@@ -104,6 +109,25 @@ fun SignedJWT.validateCertificateChain(
         throw JwtException.CertificateFailure(jwtType, cause = ex)
     }
     return certificates.first()
+}
+
+fun SignedJWT.validateCertificatePolicy(
+    certificate: X509Certificate,
+    policyOid: String,
+) {
+    val policy =
+        try {
+            certificate.getExtensionValue(Extension.certificatePolicies.id)
+                ?.let { CertificatePolicies.getInstance(JcaX509ExtensionUtils.parseExtensionValue(it)) }
+                ?.getPolicyInformation(ASN1ObjectIdentifier(policyOid))
+        } catch (ex: IOException) {
+            throw JwtException.CertificateFailure(jwtType, cause = ex)
+        } catch (ex: IllegalArgumentException) {
+            throw JwtException.CertificateFailure(jwtType, cause = ex)
+        }
+    if (policy == null) {
+        throw JwtException.CertificateFailure(jwtType, "certificate policy $policyOid missing")
+    }
 }
 
 @Suppress("TooGenericExceptionCaught")

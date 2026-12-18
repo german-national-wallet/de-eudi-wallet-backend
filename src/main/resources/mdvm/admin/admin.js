@@ -17,7 +17,9 @@ async function request(url, options) {
     }
     if (!response.ok) {
         const body = await response.json().catch(() => ({}));
-        throw new Error(`${body.description ?? response.statusText} (${body.code ?? response.status})`);
+        const error = new Error(`${body.description ?? response.statusText} (${body.code ?? response.status})`);
+        error.code = body.code;
+        throw error;
     }
     return response;
 }

@@ -46,6 +46,8 @@ dependencies {
     implementation(libs.spring.boot.starter.webflux)
     implementation(libs.spring.boot.starter.webclient)
     implementation(libs.spring.boot.starter.security)
+    implementation(libs.spring.security.oauth2.resource.server)
+    implementation(libs.spring.security.oauth2.jose)
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.validation)
 
@@ -76,7 +78,6 @@ dependencies {
 
     implementation(libs.opentelemetry.spring.boot.starter)
     implementation(libs.opentelemetry.extension.kotlin)
-    implementation(libs.opentelemetry.samplers)
 
     implementation(libs.warden.makoto)
 
@@ -114,6 +115,8 @@ dependencies {
     gatlingImplementation(libs.authlete.http.message.signatures)
     gatlingImplementation(libs.kotlinx.serialization.json)
     gatlingImplementation(libs.jackson.module.kotlin)
+    gatlingImplementation(libs.warden.makoto)
+    gatlingImplementation(libs.jackson.dataformat.cbor)
 }
 
 kotlin {

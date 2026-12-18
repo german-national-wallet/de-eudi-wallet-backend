@@ -30,7 +30,7 @@ TODAY = datetime.date.today()
 
 SECRET_KEYS = {
     "rwscd_master_key": (P.CKK_AES, P.CKM_AES_KEY_GEN, {P.CKA_WRAP, P.CKA_UNWRAP}),
-    "rwscd_aead_symk": (P.CKK_AES, P.CKM_AES_KEY_GEN, {P.CKA_ENCRYPT, P.CKA_DECRYPT}),
+    "rwscd_wrappedkey_aead_symk": (P.CKK_AES, P.CKM_AES_KEY_GEN, {P.CKA_ENCRYPT, P.CKA_DECRYPT}),
     "rwscd_account_aead_symk": (P.CKK_AES, P.CKM_AES_KEY_GEN, {P.CKA_ENCRYPT, P.CKA_DECRYPT}),
     "rwscd_challenge_symk": (P.CKK_GENERIC_SECRET, P.CKM_GENERIC_SECRET_KEY_GEN, {P.CKA_SIGN, P.CKA_VERIFY}),
     "rwscd_pin_symk": (P.CKK_GENERIC_SECRET, P.CKM_GENERIC_SECRET_KEY_GEN, {P.CKA_SIGN, P.CKA_VERIFY}),
@@ -44,9 +44,17 @@ KEY_PAIRS = {
     "wpb_wia_auth": "nw-root",
     "rwscd_wte_auth": "nw-root",
     "tsl_wia_auth": "nw-root",
+    "wpb_wi_auth": "response-signature-root",
+    "rwscd_wi_auth": "response-signature-root",
+    "mdvm_wi_auth": "response-signature-root",
 }
-ROOTS = {"nw-root": "softhsm-nw-root", "mdvm-root": "softhsm-mdvm-attestation-root"}
+ROOTS = {
+    "nw-root": "softhsm-nw-root",
+    "mdvm-root": "softhsm-mdvm-attestation-root",
+    "response-signature-root": "softhsm-response-signature-root",
+}
 COMPOSE_CRL_DIR = "/etc/pki-crls"
+POLICIES = {"mdvm_attestation": "1.3.6.1.4.1.66404.2.2.0.1.1.1.1"}
 
 def common_attributes(label, key_id):
     return [
@@ -96,7 +104,7 @@ def generate_key_pair(session, stem):
     point = bytes(session.getAttributeValue(public_key, [P.CKA_EC_POINT])[0])[2:]
     return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
 
-def certificate(subject, issuer, issuer_key, public_key, serial, is_ca, now, crl_uris=()):
+def certificate(subject, issuer, issuer_key, public_key, serial, is_ca, now, crl_uris=(), policy=None):
     builder = (
         x509.CertificateBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)]))
@@ -133,6 +141,9 @@ def certificate(subject, issuer, issuer_key, public_key, serial, is_ca, now, crl
             crl_issuer=None,
         )
         builder = builder.add_extension(x509.CRLDistributionPoints([distribution_point]), critical=False)
+    if policy:
+        policies = x509.CertificatePolicies([x509.PolicyInformation(x509.ObjectIdentifier(policy), None)])
+        builder = builder.add_extension(policies, critical=False)
     return builder.sign(issuer_key, hashes.SHA256())
 
 def crl(issuer, issuer_key, now):
@@ -197,7 +208,15 @@ def generate(module, token_label, pin):
             public_key = generate_key_pair(session, stem)
             root_key, root_cert = roots[root]
             leaf = certificate(
-                stem, ROOTS[root], root_key, public_key, x509.random_serial_number(), False, now, crl_uris(root)
+                stem,
+                ROOTS[root],
+                root_key,
+                public_key,
+                x509.random_serial_number(),
+                False,
+                now,
+                crl_uris(root),
+                POLICIES.get(name),
             )
             write_pem(f"{OUT}/dev-pki/chains/{name}.pem", leaf, root_cert)
             print(f"generated {stem}-prvk / -pubk and its chain under {root}")

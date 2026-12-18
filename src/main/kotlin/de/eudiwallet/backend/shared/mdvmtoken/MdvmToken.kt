@@ -8,11 +8,15 @@ import de.eudiwallet.backend.shared.jwt.getConfirmationKey
 import de.eudiwallet.backend.shared.jwt.getUUIDClaim
 import de.eudiwallet.backend.shared.jwt.validateAlgorithm
 import de.eudiwallet.backend.shared.jwt.validateCertificateChain
+import de.eudiwallet.backend.shared.jwt.validateCertificatePolicy
 import de.eudiwallet.backend.shared.jwt.validateEcdsaSignature
 import de.eudiwallet.backend.shared.jwt.validateExpirationTime
 import de.eudiwallet.backend.shared.jwt.validateIssuer
 import de.eudiwallet.backend.shared.jwt.validateType
 import de.eudiwallet.backend.shared.mdvmtoken.MdvmToken.Companion.MDVM_WI_ID_CLAIM
+import de.eudiwallet.backend.shared.telemetry.TelemetryService
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -56,6 +60,8 @@ data class MdvmToken(
     companion object {
         const val JWT_TYPE = "mdvm-token+jwt"
         const val MDVM_WI_ID_CLAIM = "mdvm_wi_id"
+
+        const val SIGNER_POLICY_OID = "1.3.6.1.4.1.66404.2.2.0.1.1.1.1"
     }
 }
 
@@ -63,8 +69,14 @@ data class MdvmToken(
 class MdvmTokenParser(
     private val mdvmConfiguration: MdvmTokenConfiguration,
     private val crlCache: CrlCache,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val telemetryService: TelemetryService,
 ) {
-    fun parseAndValidate(jwtString: String): MdvmToken {
+    suspend fun parseAndValidate(jwtString: String): MdvmToken =
+        withContext(ioDispatcher) { parse(jwtString) }
+            .also { telemetryService.traceMdvmWiId(it.mdvmAccountId) }
+
+    private fun parse(jwtString: String): MdvmToken {
         val jwt =
             try {
                 SignedJWT.parse(jwtString)
@@ -76,6 +88,7 @@ class MdvmTokenParser(
             jwt.validateAlgorithm(JWSAlgorithm.ES256)
             jwt.validateIssuer(mdvmConfiguration.issuer)
             val certificate = jwt.validateCertificateChain(mdvmConfiguration.mdvmRootCert, crlCache)
+            jwt.validateCertificatePolicy(certificate, MdvmToken.SIGNER_POLICY_OID)
             jwt.validateEcdsaSignature(certificate.publicKey as ECPublicKey)
             jwt.validateExpirationTime()
             return MdvmToken(

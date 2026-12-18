@@ -50,18 +50,15 @@ class MakotoConfiguration(
                         listOf(
                             AndroidRevocationList.GoogleDefaultLoaderConfig,
                             AndroidLeakedKeyLoader.Configuration(androidLeakedKeyLoader),
-                            AndroidRevocationList.InMemoryLoader.Configuration(
-                                androidConfig.revocationListResource.loadAndroidRevocationList(),
-                            ),
                         ),
                 ),
             iosAttestationConfiguration =
                 IosAttestationConfiguration(
                     applications =
                         buildList {
-                            addAll(iosConfig.acceptableBundleIdList.asAppData(isProduction = true))
+                            addAll(iosConfig.acceptableApps.asAppData(isProduction = true))
                             if (iosConfig.allowAppAttestDevEnvironment) {
-                                addAll(iosConfig.acceptableBundleIdList.asAppData(isProduction = false))
+                                addAll(iosConfig.acceptableApps.asAppData(isProduction = false))
                             }
                         },
                     attestationStatementValiditySeconds = 1.hours.inWholeSeconds,
@@ -74,14 +71,14 @@ class MakotoConfiguration(
             clock = Clock.System,
         )
 
-    private fun List<String>.asAppData(isProduction: Boolean) =
-        flatMap { bundle ->
+    private fun List<IosApp>.asAppData(isProduction: Boolean) =
+        flatMap { app ->
             buildList {
                 if (iosConfig.additionalTrustedRootPair.isNotEmpty()) {
                     add(
                         IosAttestationConfiguration.AppData(
-                            teamIdentifier = iosConfig.appId,
-                            bundleIdentifier = bundle,
+                            teamIdentifier = app.teamIdentifier,
+                            bundleIdentifier = app.bundleIdentifier,
                             sandbox = !isProduction,
                             trustedRootOverrides = iosConfig.additionalTrustedRootPair,
                         ),
@@ -89,8 +86,8 @@ class MakotoConfiguration(
                 }
                 add(
                     IosAttestationConfiguration.AppData(
-                        teamIdentifier = iosConfig.appId,
-                        bundleIdentifier = bundle,
+                        teamIdentifier = app.teamIdentifier,
+                        bundleIdentifier = app.bundleIdentifier,
                         sandbox = !isProduction,
                     ),
                 )
@@ -110,27 +107,11 @@ class MakotoConfiguration(
             val certificate = readX509Cert(this)
             log.warn {
                 "Trusting an additional Android key attestation root from $description: " +
-                    "${certificate.subjectX500Principal.name}. This must never be set in production."
+                    "${certificate.subjectX500Principal.name}. Production trusts one for the window of a load test only."
             }
             setOf(TrustedRoot.Certificate(certificate))
         } else {
             emptySet()
-        }
-
-    private fun Resource?.loadAndroidRevocationList(): AndroidRevocationList =
-        if (this != null) {
-            val json = inputStream.bufferedReader().use { it.readText() }
-
-            val list =
-                AndroidRevocationList.deserialize(json).run {
-                    copy(entries = entries.mapKeys { (serial, _) -> serial.normalizeSerial() })
-                }
-            log.info { "Loaded ${list.entries.size} additional Android revocation entries from $description" }
-
-            list
-        } else {
-            log.info { "No additional Android revocation entries provided" }
-            AndroidRevocationList(emptyMap())
         }
 
     private val log = KotlinLogging.logger {}

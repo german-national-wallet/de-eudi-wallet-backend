@@ -28,16 +28,19 @@ class WpbAccountService(
     private val repository: WpbAccountRepository,
     private val statusListService: StatusListService,
     private val revocationCodeGenerator: RevocationCodeGenerator,
+    private val revocationCodeEncrypter: RevocationCodeEncrypter,
     private val telemetryService: TelemetryService,
 ) {
     suspend fun createAccount(
         wiMdvmAuthPubk: ECPublicKey,
         mdvmWiId: MdvmAccountId,
+        wiWpbEncPubk: ECPublicKey,
     ): WpbRegistration =
         telemetryService.withSpan("WpbAccountService.createAccount") {
             val canonicalPubk = wiMdvmAuthPubk.toCanonicalP256()
             val wpbAccountId = UUID.randomUUID()
             val revocationCode = revocationCodeGenerator.generate()
+            val encryptedCode = revocationCodeEncrypter.encrypt(revocationCode.code, wiWpbEncPubk)
             val savedEntity =
                 try {
                     repository.save(
@@ -52,7 +55,7 @@ class WpbAccountService(
                 } catch (ex: DuplicateKeyException) {
                     throw KeyAlreadyRegisteredException(ex)
                 }
-            WpbRegistration(WpbAccount.fromEntity(savedEntity), revocationCode.code)
+            WpbRegistration(WpbAccount.fromEntity(savedEntity), encryptedCode)
         }
 
     suspend fun buildRevocationEvent(revocationCode: String): WalletInstanceRevocationEvent? =

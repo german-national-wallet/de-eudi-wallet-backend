@@ -14,11 +14,11 @@ import org.springframework.core.io.Resource
 @ConfigurationProperties(prefix = "ios.integrity")
 class IOSIntegrityConfig(
     val allowSkipKeyAttestation: Boolean = false,
-    val appId: String,
-    val acceptableBundleIdList: List<String>,
+    val acceptableAppIdList: List<String>,
     val allowAppAttestDevEnvironment: Boolean = false,
     val minimalOsVersion: String,
     val minimalBuildNumber: String,
+    val minimalAppVersion: String,
     val vulnerableClassesResource: Resource? = ClassPathResource("ios/vulnerable_device_classes.json"),
     val counterJumpLoggingThreshold: Long,
     val additionalTrustedRoot: Resource? = null,
@@ -28,6 +28,10 @@ class IOSIntegrityConfig(
     val vulnerableClassEntries: List<VulnerableIosDeviceClassEntry> = loadVulnerableClasses()
 
     val additionalTrustedRootPair: Set<TrustedRootPair> = loadAdditionalTrustedRootPair()
+
+    val acceptableApps: List<IosApp> = acceptableAppIdList.map(IosApp::parse)
+
+    val parsedMinimalAppVersion: Semver = Semver(minimalAppVersion, Semver.SemverType.LOOSE)
 
     private fun loadVulnerableClasses(): List<VulnerableIosDeviceClassEntry> {
         val resource = vulnerableClassesResource
@@ -53,7 +57,7 @@ class IOSIntegrityConfig(
         val certificate = readX509Cert(additionalTrustedRoot)
         log.warn {
             "Trusting an additional App Attest root from ${additionalTrustedRoot.description}: " +
-                "${certificate.subjectX500Principal.name}. This must never be set in production."
+                "${certificate.subjectX500Principal.name}. Production trusts one for the window of a load test only."
         }
         return setOf(
             TrustedRootPair(
@@ -61,6 +65,23 @@ class IOSIntegrityConfig(
                 TrustedRoot.Certificate(certificate),
             ),
         )
+    }
+}
+
+data class IosApp(
+    val teamIdentifier: String,
+    val bundleIdentifier: String,
+) {
+    companion object {
+        private val APP_ID = Regex("([A-Z0-9]{10})\\.(.+)")
+
+        fun parse(appId: String): IosApp {
+            val match =
+                requireNotNull(APP_ID.matchEntire(appId)) {
+                    "App ID '$appId' is not <10-character team identifier>.<bundle identifier>"
+                }
+            return IosApp(teamIdentifier = match.groupValues[1], bundleIdentifier = match.groupValues[2])
+        }
     }
 }
 

@@ -226,6 +226,9 @@ services:
         s3 -T /chains/wpb_wia_auth.pem "$$S3_ENDPOINT/$$S3_BUCKET/TEST_SLOT/softhsm-wpb_wia_auth.pem"
         s3 -T /chains/rwscd_wte_auth.pem "$$S3_ENDPOINT/$$S3_BUCKET/TEST_SLOT/softhsm-rwscd_wte_auth.pem"
         s3 -T /chains/tsl_wia_auth.pem "$$S3_ENDPOINT/$$S3_BUCKET/TEST_SLOT/softhsm-tsl_wia_auth.pem"
+        s3 -T /chains/wpb_wi_auth.pem "$$S3_ENDPOINT/$$S3_BUCKET/TEST_SLOT/softhsm-wpb_wi_auth.pem"
+        s3 -T /chains/rwscd_wi_auth.pem "$$S3_ENDPOINT/$$S3_BUCKET/TEST_SLOT/softhsm-rwscd_wi_auth.pem"
+        s3 -T /chains/mdvm_wi_auth.pem "$$S3_ENDPOINT/$$S3_BUCKET/TEST_SLOT/softhsm-mdvm_wi_auth.pem"
 
 configs:
   init-db-separated:

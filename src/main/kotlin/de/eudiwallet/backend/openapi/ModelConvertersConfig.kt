@@ -1,16 +1,17 @@
 package de.eudiwallet.backend.openapi
 
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.PropertyName
-import com.fasterxml.jackson.databind.introspect.Annotated
-import com.fasterxml.jackson.databind.introspect.AnnotatedField
-import com.fasterxml.jackson.databind.introspect.AnnotationIntrospectorPair
-import com.fasterxml.jackson.databind.introspect.NopAnnotationIntrospector
 import io.swagger.v3.core.converter.ModelConverters
 import io.swagger.v3.core.jackson.ModelResolver
 import kotlinx.serialization.SerialName
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import tools.jackson.databind.PropertyName
+import tools.jackson.databind.cfg.MapperConfig
+import tools.jackson.databind.introspect.Annotated
+import tools.jackson.databind.introspect.AnnotatedField
+import tools.jackson.databind.introspect.AnnotationIntrospectorPair
+import tools.jackson.databind.introspect.NopAnnotationIntrospector
+import tools.jackson.databind.json.JsonMapper
 import kotlin.reflect.full.findAnnotation
 import kotlin.reflect.full.memberProperties
 
@@ -18,14 +19,14 @@ import kotlin.reflect.full.memberProperties
 class ModelConvertersConfig {
     @Bean
     fun registerSerialNameModelResolver(): ModelResolver {
-        val swaggerMapper = ObjectMapper().findAndRegisterModules()
+        val builder = JsonMapper.builder().findAndAddModules()
 
         val introspectorPair =
             AnnotationIntrospectorPair(
                 KotlinxSerialNameIntrospector(),
-                swaggerMapper.serializationConfig.annotationIntrospector,
+                builder.annotationIntrospector(),
             )
-        return ModelResolver(swaggerMapper.setAnnotationIntrospector(introspectorPair))
+        return ModelResolver(builder.annotationIntrospector(introspectorPair).build())
     }
 
     @Bean
@@ -37,9 +38,15 @@ class ModelConvertersConfig {
 }
 
 class KotlinxSerialNameIntrospector : NopAnnotationIntrospector() {
-    override fun findNameForSerialization(a: Annotated): PropertyName? = findSerialName(a)
+    override fun findNameForSerialization(
+        config: MapperConfig<*>,
+        a: Annotated,
+    ): PropertyName? = findSerialName(a)
 
-    override fun findNameForDeserialization(a: Annotated): PropertyName? = findSerialName(a)
+    override fun findNameForDeserialization(
+        config: MapperConfig<*>,
+        a: Annotated,
+    ): PropertyName? = findSerialName(a)
 
     private fun findSerialName(a: Annotated): PropertyName? {
         val property =

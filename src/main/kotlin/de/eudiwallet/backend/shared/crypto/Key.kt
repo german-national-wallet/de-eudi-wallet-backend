@@ -1,8 +1,12 @@
 package de.eudiwallet.backend.shared.crypto
 
+import com.nimbusds.jose.crypto.utils.ECChecks
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.util.Base64URL
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x500.style.BCStyle
+import org.bouncycastle.asn1.x500.style.IETFUtils
 import org.bouncycastle.openssl.PEMKeyPair
 import org.bouncycastle.openssl.PEMParser
 import org.springframework.core.io.Resource
@@ -22,6 +26,7 @@ import java.security.spec.InvalidKeySpecException
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.KeyGenerator
+import javax.security.auth.x500.X500Principal
 
 val RECOMMENDED_EC_CURVE: Curve = Curve.P_256
 const val ALGORITHM_EC = "EC"
@@ -44,13 +49,23 @@ fun ByteArray.ecPublicKeyFromX509(): ECPublicKey =
         throw InvalidKeySpecException(ex)
     }
 
+fun ByteArray.p256PublicKeyFromX509(): ECPublicKey {
+    val key = ecPublicKeyFromX509()
+    if (Curve.forECParameterSpec(key.params) != RECOMMENDED_EC_CURVE ||
+        !ECChecks.isPointOnCurve(key, RECOMMENDED_EC_CURVE.toECParameterSpec())
+    ) {
+        throw InvalidKeySpecException("not a point on $RECOMMENDED_EC_CURVE")
+    }
+    return key
+}
+
 fun ByteArray.ecPrivateKeyFromPkcs8(): ECPrivateKey {
     val pkcs8EncodedKeySpec = PKCS8EncodedKeySpec(this)
     val keyFactory = KeyFactory.getInstance(ALGORITHM_EC, BOUNCY_CASTLE_PROVIDER)
     return keyFactory.generatePrivate(pkcs8EncodedKeySpec) as ECPrivateKey
 }
 
-fun ECPublicKey.toECJWK(): ECKey = ECKey.Builder(RECOMMENDED_EC_CURVE, this).build()
+fun ECPublicKey.toECJWK(): ECKey = ECKey.Builder(Curve.forECParameterSpec(params), this).build()
 
 private val P256_PARAMS: ECParameterSpec =
     AlgorithmParameters.getInstance(ALGORITHM_EC, BOUNCY_CASTLE_PROVIDER).run {
@@ -79,6 +94,10 @@ val x509CertificateFactory: CertificateFactory =
         CERTIFICATE_FACTORY_X509,
         BOUNCY_CASTLE_PROVIDER,
     )
+
+fun X500Principal.commonName(): String =
+    X500Name.getInstance(encoded).getRDNs(BCStyle.CN).firstOrNull()?.first?.let { IETFUtils.valueToString(it.value) }
+        ?: name
 
 val softwareEcdsaKeyGenerator: KeyPairGenerator =
     KeyPairGenerator.getInstance(ALGORITHM_EC, BOUNCY_CASTLE_PROVIDER).apply {

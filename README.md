@@ -51,19 +51,20 @@ Prerequisites: a JDK 25, Docker with the compose plugin, SoftHSM and Python 3.12
   `Skip-Integrity-Checks: all` request header and no valid attestation still produces an MDVM token), accepts
   software-backed Android keys (`allow-software-key-attestation`) and accepts iOS App Attest development-environment
   attestations (`allow-app-attest-dev-environment`). Skipping is per request and opt-in: a call without the header, or
-  with `Skip-Integrity-Checks: none`, is verified in full.
+  with `Skip-Integrity-Checks: none`, is verified in full. It also accepts register and renewal calls without
+  `wi_rasp_symk_kid`/`wi_rasp_response` (`mdvm.require-rasp-verification: false`; independent of
+  `Skip-Integrity-Checks`)
 - **The wallet app identity is a placeholder.** The same profile sets the Android package name and signing fingerprint
-  (`android.integrity.expected-package-names`, `expected-signer-fingerprints`) and the iOS bundle id and Apple team id
-  (`ios.integrity.acceptable-bundle-id-list`, `app-id`) to `org.example.wallet` and zeros. Set these properties to your
+  (`android.integrity.expected-package-names`, `expected-signer-fingerprints`) and the iOS App ID
+  (`ios.integrity.acceptable-app-id-list`, Apple team id and bundle id) to `org.example.wallet` and zeros. Set these properties to your
   app's values to verify its attestations.
-- **The attestation data lists are empty.** `src/main/resources/android/certificate-revocations.json` and both
-  `vulnerable_device_classes.json` files are placeholders without entries; the curated lists are not published. Only
-  Google's attestation CRL revokes certificates in an Android key attestation chain, and no device is ever classified
-  vulnerable.
-- **The MDVM admin endpoints are unauthenticated.** `/v1/mdvm/admin/*` (leaked-key management, device class
-  revocation, and their pages) authenticate no caller in the backend. Every `POST` and `DELETE`, the device class dry
-  run included, needs a JWT in `Authorization`, read unverified: its `preferred_username` claim records who made the
-  call. A gateway that logs admins in and forwards their ID token provides both.
+- **The attestation data lists are empty.** both `vulnerable_device_classes.json` files are placeholders without
+  entries; the curated lists are not published.
+- **The MDVM admin endpoints need an OIDC provider.** `/v1/mdvm/admin/*` (leaked-key management, device class
+  revocation, and their pages) accepts only an ID token in `Authorization` that the provider configured under
+  `mdvm.admin` (`issuer`, `jwks-uri`, `audience`, `group`) signed for a member of the admin group
+  ([`MdvmAdminSecurityConfig`](src/main/kotlin/de/eudiwallet/backend/mdvm/MdvmAdminSecurityConfig.kt)). Unset, every
+  request answers 401. A gateway that logs admins in and forwards their ID token provides it.
 
 ## Contributing and issues
 

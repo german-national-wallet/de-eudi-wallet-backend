@@ -103,9 +103,12 @@ class HsmSession internal constructor(
         }
 
     @Suppress("TooGenericExceptionCaught")
-    fun createWrappedKeyPair(masterKeyId: HsmKeyId): WrappedKeyPair {
+    fun createWrappedKeyPair(
+        masterKeyId: HsmKeyId,
+        curve: HsmEcCurve,
+    ): WrappedKeyPair {
         val masterKey = getKey(masterKeyId, HsmKeyClass.AesKeyWrap)
-        val keyPair = createKey()
+        val keyPair = createKey(curve)
         try {
             val publicKey =
                 try {
@@ -122,12 +125,12 @@ class HsmSession internal constructor(
     fun signWithWrappedKey(
         wrappedPrivateKey: HsmWrappedPrvk,
         masterKeyId: HsmKeyId,
-        sha256Digest: ByteArray,
+        digest: ByteArray,
     ): EcdsaSignature {
         val masterKey = getKey(masterKeyId, HsmKeyClass.AesKeyWrap)
         val privateKey = unwrapWithMasterKey(wrappedPrivateKey, masterKey)
         try {
-            return signDigest(privateKey, sha256Digest)
+            return signDigest(privateKey, digest)
         } finally {
             destroyKeysQuietly(privateKey)
         }
@@ -139,14 +142,14 @@ class HsmSession internal constructor(
     ): EcdsaSignature = signDigest(key, data.toSha256())
 
     @Suppress("TooGenericExceptionCaught")
-    private fun createKey(): HsmKeyPair =
+    private fun createKey(curve: HsmEcCurve): HsmKeyPair =
         try {
             val publicKeyTemplate =
                 listOf(
                     Attr(Ck.CKA_CLASS, Ck.CKO_PUBLIC_KEY),
                     Attr(Ck.CKA_KEY_TYPE, Ck.CKK_EC),
                     Attr(Ck.CKA_VERIFY, true),
-                    Attr(Ck.CKA_EC_PARAMS, HSM_EC_CURVE_OID_DER),
+                    Attr(Ck.CKA_EC_PARAMS, curve.oidDer),
                 )
             val privateKeyTemplate =
                 listOf(
@@ -171,7 +174,7 @@ class HsmSession internal constructor(
                     )
                 }
                 HsmKeyPair(
-                    HsmKeyRef.EcPublicKeyRef(publicKeyHandle, ecPoint),
+                    HsmKeyRef.EcPublicKeyRef(publicKeyHandle, ecPoint, curve),
                     HsmKeyRef.EcPrivateKeyRef(privateKeyHandle),
                 )
             } catch (e: Exception) {
@@ -371,7 +374,7 @@ class HsmSession internal constructor(
     }
 
     fun <T : HsmKeyRef> findKeysByPrefix(
-        keyPrefix: String,
+        keyPrefixes: List<String>,
         validityDate: Instant,
         keyClass: HsmKeyClass<T>,
     ): List<HsmKey> {
@@ -382,13 +385,16 @@ class HsmSession internal constructor(
                     pkcs11.findObjects(sessionHandle, template)
                 }
             } catch (ex: Pkcs11Exception) {
-                throw HsmException.KeyLookupFailure(keyPrefix, ex)
+                throw HsmException.KeyLookupFailure(keyPrefixes.joinToString(), ex)
             }
         val validityDay = validityDate.atZone(ZoneId.systemDefault()).toLocalDate()
         val types = SCAN_ATTRIBUTES + HsmKeyClass.PROFILE_ATTRIBUTES + keyClass.strengthAttribute
         return handles
-            .map { readAttributes(it, keyPrefix, *types) }
-            .filter { it.string(Ck.CKA_LABEL).orEmpty().startsWith(keyPrefix) }
+            .map { readAttributes(it, keyPrefixes.joinToString(), *types) }
+            .filter { attributes ->
+                val label = attributes.string(Ck.CKA_LABEL).orEmpty()
+                keyPrefixes.any(label::startsWith)
+            }
             .mapNotNull { attributes -> HsmKey.from(attributes)?.let { it to attributes } }
             .filter { (key, _) -> !key.endDate.isBefore(validityDay) }
             .filter { (key, attributes) -> meetsProfile(key, attributes, keyClass) }

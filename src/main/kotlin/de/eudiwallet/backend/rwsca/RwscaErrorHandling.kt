@@ -17,11 +17,16 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ControllerAdvice
 import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.server.ServerWebExchange
 import java.time.Instant
 
 class MalformedPinPubKeyException(
     cause: Throwable,
 ) : RuntimeException("Malformed $WI_RWSCA_PIN_PUBK_FIELD", cause)
+
+class MalformedEncPubKeyException(
+    cause: Throwable,
+) : RuntimeException("Malformed $WI_RWSCA_ENC_PUBK_FIELD", cause)
 
 class AccountNotFoundException : RuntimeException("RwscaAccount not found")
 
@@ -63,11 +68,19 @@ class PinRetryBlockedException(
 
 class PinSessionTokenVerificationException(
     cause: Throwable,
-) : RuntimeException("Malformed $PIN_SESSION_TOKEN_HEADER", cause)
+) : RuntimeException("Malformed PIN session token", cause)
+
+class UnknownEncryptionKidException(
+    jweType: String,
+) : RuntimeException("Unknown kid of $RWSCA_WI_ENC_PUBK_FIELD in $jweType")
+
+class UnknownMasterKeyException(
+    masterKeyId: HsmKeyId,
+) : RuntimeException("Wrapped key under master key ${masterKeyId.value}, which is not in the master key lineage")
 
 class WrappedPrvkVerificationException(
     cause: Throwable,
-) : RuntimeException("Malformed $RWSCA_WI_WRAPPED_PRVK_FIELD", cause)
+) : RuntimeException("Invalid $RWSCA_WI_WRAPPED_PRVK_FIELD", cause)
 
 class MalformedDataHashException(
     cause: Throwable,
@@ -92,69 +105,128 @@ class RwscaErrorHandler(
     private val log = KotlinLogging.logger {}
 
     @ExceptionHandler(HsmException::class)
-    fun handleHsmException(e: HsmException) = errorResponse(RwscaErrorResponseCode.HSM_UNAVAILABLE, e)
+    fun handleHsmException(
+        e: HsmException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.HSM_UNAVAILABLE, e, exchange)
 
     @ExceptionHandler(AccountNotFoundException::class)
-    fun handleAccountNotFound(e: AccountNotFoundException) = errorResponse(RwscaErrorResponseCode.ACCOUNT_NOT_FOUND, e)
+    fun handleAccountNotFound(
+        e: AccountNotFoundException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.ACCOUNT_NOT_FOUND, e, exchange)
 
     @ExceptionHandler(AccountRevokedException::class)
-    fun handleAccountRevoked(e: AccountRevokedException) = errorResponse(RwscaErrorResponseCode.ACCOUNT_REVOKED, e)
+    fun handleAccountRevoked(
+        e: AccountRevokedException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.ACCOUNT_REVOKED, e, exchange)
 
     @ExceptionHandler(KeyAlreadyRegisteredException::class)
-    fun handleKeyAlreadyRegistered(e: KeyAlreadyRegisteredException): ResponseEntity<String> {
+    fun handleKeyAlreadyRegistered(
+        e: KeyAlreadyRegisteredException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.warn(e) {}
-        return errorResponse(RwscaErrorResponseCode.KEY_ALREADY_REGISTERED, e)
+        return errorResponse(RwscaErrorResponseCode.KEY_ALREADY_REGISTERED, e, exchange)
     }
 
     @ExceptionHandler(PinSessionTokenVerificationException::class)
-    fun handlePinSessionTokenVerification(e: PinSessionTokenVerificationException) =
-        errorResponse(RwscaErrorResponseCode.PIN_SESSION_TOKEN_VERIFICATION_FAILURE, e)
+    fun handlePinSessionTokenVerification(
+        e: PinSessionTokenVerificationException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.PIN_SESSION_TOKEN_VERIFICATION_FAILURE, e, exchange)
+
+    @ExceptionHandler(UnknownEncryptionKidException::class)
+    fun handleUnknownEncryptionKid(
+        e: UnknownEncryptionKidException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.UNKNOWN_ENCRYPTION_KID, e, exchange)
 
     @ExceptionHandler(WrappedPrvkVerificationException::class)
-    fun handleWrappedPrvkVerification(e: WrappedPrvkVerificationException) =
-        errorResponse(RwscaErrorResponseCode.WRAPPED_PRVK_VERIFICATION_FAILURE, e)
+    fun handleWrappedPrvkVerification(
+        e: WrappedPrvkVerificationException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
+        val cause = e.cause
+        if (cause is UnknownMasterKeyException) log.atWarn { message = cause.message }
+        return errorResponse(RwscaErrorResponseCode.WRAPPED_PRVK_VERIFICATION_FAILURE, e, exchange)
+    }
 
     @ExceptionHandler(PinAlreadyInitializedException::class)
-    fun handlePinAlreadyInitialized(e: PinAlreadyInitializedException) =
-        errorResponse(RwscaErrorResponseCode.PIN_ALREADY_INITIALIZED, e)
+    fun handlePinAlreadyInitialized(
+        e: PinAlreadyInitializedException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.PIN_ALREADY_INITIALIZED, e, exchange)
 
     @ExceptionHandler(AccountLockedException::class)
-    fun handleAccountLocked(e: AccountLockedException) = errorResponse(RwscaErrorResponseCode.ACCOUNT_LOCKED, e)
+    fun handleAccountLocked(
+        e: AccountLockedException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.ACCOUNT_LOCKED, e, exchange)
 
     @ExceptionHandler(AccountIntegrityException::class)
-    fun handleAccountIntegrity(e: AccountIntegrityException): ResponseEntity<String> {
+    fun handleAccountIntegrity(
+        e: AccountIntegrityException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.atError(SECURITY_MARKER) {
             message = e.message
             cause = e.cause
         }
-        return errorResponse(RwscaErrorResponseCode.ACCOUNT_INTEGRITY_FAILURE, e)
+        return errorResponse(RwscaErrorResponseCode.ACCOUNT_INTEGRITY_FAILURE, e, exchange)
     }
 
     @ExceptionHandler(AccountExpiredException::class)
-    fun handleAccountExpired(e: AccountExpiredException): ResponseEntity<String> {
+    fun handleAccountExpired(
+        e: AccountExpiredException,
+        exchange: ServerWebExchange,
+    ): ResponseEntity<String> {
         log.atError(OPERATIONS_MARKER) { message = e.message }
-        return errorResponse(RwscaErrorResponseCode.ACCOUNT_EXPIRED, e)
+        return errorResponse(RwscaErrorResponseCode.ACCOUNT_EXPIRED, e, exchange)
     }
 
     @ExceptionHandler(MalformedPinPubKeyException::class)
-    fun handleMalformedKey(e: MalformedPinPubKeyException) =
-        errorResponse(RwscaErrorResponseCode.MALFORMED_PIN_PUB_KEY, e)
+    fun handleMalformedKey(
+        e: MalformedPinPubKeyException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.MALFORMED_PIN_PUB_KEY, e, exchange)
+
+    @ExceptionHandler(MalformedEncPubKeyException::class)
+    fun handleMalformedEncPubKey(
+        e: MalformedEncPubKeyException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.MALFORMED_ENC_PUB_KEY, e, exchange)
 
     @ExceptionHandler(MalformedDataHashException::class)
-    fun handleMalformedDataHash(e: MalformedDataHashException) =
-        errorResponse(RwscaErrorResponseCode.MALFORMED_DATA_HASH, e)
+    fun handleMalformedDataHash(
+        e: MalformedDataHashException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.MALFORMED_DATA_HASH, e, exchange)
 
     @ExceptionHandler(PinNotInitializedException::class)
-    fun handlePinNotInitialized(e: PinNotInitializedException) =
-        errorResponse(RwscaErrorResponseCode.PIN_NOT_INITIALIZED, e)
+    fun handlePinNotInitialized(
+        e: PinNotInitializedException,
+        exchange: ServerWebExchange,
+    ) = errorResponse(RwscaErrorResponseCode.PIN_NOT_INITIALIZED, e, exchange)
 
     @ExceptionHandler(PinVerificationFailedException::class)
-    fun handlePinVerificationFailed(e: PinVerificationFailedException) =
-        pinTryErrorResponse(RwscaErrorResponseCode.PIN_VERIFICATION_FAILED, e, e.tryCounter, e.tryAllowedAfter)
+    fun handlePinVerificationFailed(
+        e: PinVerificationFailedException,
+        exchange: ServerWebExchange,
+    ) = pinTryErrorResponse(
+        RwscaErrorResponseCode.PIN_VERIFICATION_FAILED,
+        e,
+        exchange,
+        e.tryCounter,
+        e.tryAllowedAfter,
+    )
 
     @ExceptionHandler(PinRetryBlockedException::class)
-    fun handlePinRetryBlocked(e: PinRetryBlockedException) =
-        pinTryErrorResponse(RwscaErrorResponseCode.PIN_RETRY_BLOCKED, e, e.tryCounter, e.tryAllowedAfter)
+    fun handlePinRetryBlocked(
+        e: PinRetryBlockedException,
+        exchange: ServerWebExchange,
+    ) = pinTryErrorResponse(RwscaErrorResponseCode.PIN_RETRY_BLOCKED, e, exchange, e.tryCounter, e.tryAllowedAfter)
 
     override fun errorBody(
         code: RwscaErrorResponseCode,
@@ -165,9 +237,10 @@ class RwscaErrorHandler(
     private fun pinTryErrorResponse(
         code: RwscaErrorResponseCode,
         cause: Throwable,
+        exchange: ServerWebExchange,
         tryCounter: Int,
         tryAllowedAfter: Instant,
-    ) = errorResponse(code, cause) { traceId ->
+    ) = errorResponse(code, cause, exchange) { traceId ->
         errorBody(code, null, traceId).copy(tryCounter = tryCounter, tryAllowedAfter = tryAllowedAfter.toString())
     }
 }
@@ -193,12 +266,17 @@ enum class RwscaErrorResponseCode(
     ACCOUNT_INTEGRITY_FAILURE(HttpStatus.FORBIDDEN, "Account record failed its integrity check"),
     ACCOUNT_EXPIRED(HttpStatus.FORBIDDEN, "Account record is under a key that is no longer valid"),
     MALFORMED_PIN_PUB_KEY(HttpStatus.BAD_REQUEST, "Malformed $WI_RWSCA_PIN_PUBK_FIELD"),
+    MALFORMED_ENC_PUB_KEY(HttpStatus.BAD_REQUEST, "Malformed $WI_RWSCA_ENC_PUBK_FIELD"),
     MALFORMED_DATA_HASH(HttpStatus.BAD_REQUEST, "Malformed $WI_KEY_BINDING_DATA_HASH_FIELD"),
     PIN_NOT_INITIALIZED(HttpStatus.CONFLICT, "Pin not initialized"),
     PIN_VERIFICATION_FAILED(HttpStatus.UNAUTHORIZED, "Pin verification failed"),
     PIN_RETRY_BLOCKED(HttpStatus.TOO_MANY_REQUESTS, "PIN retry blocked due to backoff delay"),
-    PIN_SESSION_TOKEN_VERIFICATION_FAILURE(HttpStatus.UNAUTHORIZED, "Malformed $PIN_SESSION_TOKEN_HEADER"),
-    WRAPPED_PRVK_VERIFICATION_FAILURE(HttpStatus.UNAUTHORIZED, "Malformed $RWSCA_WI_WRAPPED_PRVK_FIELD"),
+    PIN_SESSION_TOKEN_VERIFICATION_FAILURE(HttpStatus.UNAUTHORIZED, "Malformed PIN session token"),
+    UNKNOWN_ENCRYPTION_KID(HttpStatus.BAD_REQUEST, "Unknown kid of $RWSCA_WI_ENC_PUBK_FIELD"),
+    WRAPPED_PRVK_VERIFICATION_FAILURE(
+        HttpStatus.UNAUTHORIZED,
+        "$RWSCA_WI_WRAPPED_PRVK_FIELD is invalid or expired; create new keys",
+    ),
 }
 
 const val TRY_COUNTER = "try_counter"

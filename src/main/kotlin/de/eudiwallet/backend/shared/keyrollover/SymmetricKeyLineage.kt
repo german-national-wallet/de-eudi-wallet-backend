@@ -26,7 +26,7 @@ data class SymmetricKeySet(
 
 class SymmetricKeyLineage<T : HsmKeyRef>(
     override val name: String,
-    private val keyPrefix: String,
+    private val keyPrefixes: List<String>,
     private val keyClass: HsmKeyClass<T>,
     private val hsmProvider: HsmProvider,
     private val ioDispatcher: CoroutineDispatcher,
@@ -55,7 +55,7 @@ class SymmetricKeyLineage<T : HsmKeyRef>(
         if (keys.isNotEmpty()) keyRolloverMetrics.setNextKey(name, keys.findNextKey(now))
         val primary = keys.findPrimaryKey(now)
         if (primary == null) {
-            check(!failFast) { "$name primary key not found for prefix '$keyPrefix'" }
+            check(!failFast) { "$name primary key not found for prefixes $keyPrefixes" }
             logHoldingLastGood()
             return
         }
@@ -76,11 +76,11 @@ class SymmetricKeyLineage<T : HsmKeyRef>(
         if (heldKey != null && heldKey.isExpiredAt(Instant.now(clock))) {
             log.error {
                 "$name: held primary ${heldKey.keyId} expired at ${heldKey.expiresAt}; no valid primary in HSM " +
-                    "scan for prefix '$keyPrefix' — refusing to sign or verify until a valid primary resolves"
+                    "scan for prefixes $keyPrefixes — refusing to sign or verify until a valid primary resolves"
             }
         } else {
             log.warn {
-                "$name: no valid primary in HSM scan for prefix '$keyPrefix'; holding still-valid ${heldKey?.keyId}"
+                "$name: no valid primary in HSM scan for prefixes $keyPrefixes; holding still-valid ${heldKey?.keyId}"
             }
         }
     }
@@ -88,7 +88,7 @@ class SymmetricKeyLineage<T : HsmKeyRef>(
     private fun scanKeys(): List<HsmKey> =
         runBlockingWithTelemetry(ioDispatcher) {
             hsmProvider.use("Scan $name keys") { hsm ->
-                hsm.findKeysByPrefix(keyPrefix, Instant.now(clock), keyClass)
+                hsm.findKeysByPrefix(keyPrefixes, Instant.now(clock), keyClass)
             }
         }
 }

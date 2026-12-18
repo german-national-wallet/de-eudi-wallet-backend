@@ -7,7 +7,6 @@ import com.nimbusds.jose.JWEHeader
 import com.nimbusds.jwt.EncryptedJWT
 import com.nimbusds.jwt.JWTClaimsSet
 import de.eudiwallet.backend.shared.crypto.toBase64
-import de.eudiwallet.backend.shared.hsm.HsmException
 import de.eudiwallet.backend.shared.hsm.HsmKeyId
 import de.eudiwallet.backend.shared.hsm.HsmWrappedPrvk
 import de.eudiwallet.backend.shared.jwt.HsmJweCrypter
@@ -30,12 +29,15 @@ data class RwscaBoundWrappedPrvk(
     val rwscaAccountId: RwscaAccountId,
     val hsmWrappedPrvk: HsmWrappedPrvk,
     val masterKeyId: HsmKeyId,
+    val algorithm: RwscaKeyAlgorithm,
 )
 
 @Component
 class RwscaBoundWrappedPrvkBuilder(
-    @Qualifier("rwscdAeadSymLineage")
-    private val rwscdAeadSymLineage: KeySource<SymmetricKeySet>,
+    @Qualifier("rwscdWrappedKeyAeadSymLineage")
+    private val rwscdWrappedKeyAeadSymLineage: KeySource<SymmetricKeySet>,
+    @Qualifier("rwscdMasterLineage")
+    private val rwscdMasterLineage: KeySource<SymmetricKeySet>,
     private val rwscaConfiguration: RwscaConfiguration,
     private val jweCrypter: HsmJweCrypter,
 ) {
@@ -44,16 +46,18 @@ class RwscaBoundWrappedPrvkBuilder(
         const val RWSCA_ACCOUNT_ID_CLAIM = "rwsca_account_id"
         const val RWSCD_MASTER_KEY_ID_CLAIM = "master_key_id"
         const val RWSCD_WRAPPED_KEY_CLAIM = "rwscd_wrapped_key"
+        const val ALGORITHM_CLAIM = "algorithm"
     }
 
     fun create(
         rwscaAccountId: RwscaAccountId,
         hsmWrappedPrvk: HsmWrappedPrvk,
         masterKeyId: HsmKeyId,
-    ): RwscaBoundWrappedPrvk = RwscaBoundWrappedPrvk(rwscaAccountId, hsmWrappedPrvk, masterKeyId)
+        algorithm: RwscaKeyAlgorithm,
+    ): RwscaBoundWrappedPrvk = RwscaBoundWrappedPrvk(rwscaAccountId, hsmWrappedPrvk, masterKeyId, algorithm)
 
     suspend fun RwscaBoundWrappedPrvk.serializeToJwe(): String {
-        val aeadPrimaryId = rwscdAeadSymLineage.current().primaryId
+        val aeadPrimaryId = rwscdWrappedKeyAeadSymLineage.current().primaryId
 
         val header =
             JWEHeader.Builder(JWEAlgorithm.DIR, EncryptionMethod.A256GCM)
@@ -67,6 +71,7 @@ class RwscaBoundWrappedPrvkBuilder(
                 .claim(RWSCA_ACCOUNT_ID_CLAIM, rwscaAccountId.toString())
                 .claim(RWSCD_MASTER_KEY_ID_CLAIM, masterKeyId.value)
                 .claim(RWSCD_WRAPPED_KEY_CLAIM, hsmWrappedPrvk.bytes.toBase64())
+                .claim(ALGORITHM_CLAIM, algorithm.name)
 
         val jwt = EncryptedJWT(header.build(), claimsSet.build())
 
@@ -83,17 +88,24 @@ class RwscaBoundWrappedPrvkBuilder(
             }
         try {
             jwt.validateType(JWT_TYPE)
-            jwt.validatedKeyId(rwscdAeadSymLineage.current().validKeys.map { it.keyId.value })
+            jwt.validatedKeyId(rwscdWrappedKeyAeadSymLineage.current().validKeys.map { it.keyId.value })
             jweCrypter.decrypt(jwt)
             jwt.validateIssuer(rwscaConfiguration.issuer)
-            val masterKeyId = jwt.getStringClaim(RWSCD_MASTER_KEY_ID_CLAIM)
+            val masterKeyId = HsmKeyId(jwt.getStringClaim(RWSCD_MASTER_KEY_ID_CLAIM))
+            if (rwscdMasterLineage.current().validKeys.none { it.keyId == masterKeyId }) {
+                throw WrappedPrvkVerificationException(cause = UnknownMasterKeyException(masterKeyId))
+            }
             val rwscaAccountId = RwscaAccountId(jwt.getUUIDClaim(RWSCA_ACCOUNT_ID_CLAIM))
             val hsmWrappedPrvk = HsmWrappedPrvk(jwt.getBase64DecodedClaim(RWSCD_WRAPPED_KEY_CLAIM))
-            return RwscaBoundWrappedPrvk(rwscaAccountId, hsmWrappedPrvk, HsmKeyId(masterKeyId))
+            return RwscaBoundWrappedPrvk(rwscaAccountId, hsmWrappedPrvk, masterKeyId, jwt.algorithm())
         } catch (jwtException: JwtException) {
             throw WrappedPrvkVerificationException(cause = jwtException)
-        } catch (hsmException: HsmException) {
-            throw WrappedPrvkVerificationException(cause = hsmException)
         }
+    }
+
+    private fun EncryptedJWT.algorithm(): RwscaKeyAlgorithm {
+        val name = jwtClaimsSet.getClaim(ALGORITHM_CLAIM) ?: return RwscaKeyAlgorithm.ES256
+        return RwscaKeyAlgorithm.entries.find { it.name == name }
+            ?: throw JwtException.InvalidClaim(JWT_TYPE, ALGORITHM_CLAIM, IllegalArgumentException("unknown algorithm"))
     }
 }

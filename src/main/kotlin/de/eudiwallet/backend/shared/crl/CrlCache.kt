@@ -1,8 +1,17 @@
 package de.eudiwallet.backend.shared.crl
 
 import de.eudiwallet.backend.shared.crypto.BOUNCY_CASTLE_PROVIDER
+import de.eudiwallet.backend.shared.crypto.commonName
 import de.eudiwallet.backend.shared.crypto.x509CertificateFactory
+import de.eudiwallet.backend.shared.telemetry.TelemetryService
+import de.eudiwallet.backend.shared.telemetry.walletGaugeBuilder
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.netty.channel.ChannelOption
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.metrics.Meter
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.StatusCode
 import org.bouncycastle.asn1.x509.CRLDistPoint
 import org.bouncycastle.asn1.x509.DistributionPointName
 import org.bouncycastle.asn1.x509.Extension
@@ -10,14 +19,14 @@ import org.bouncycastle.asn1.x509.GeneralName
 import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.http.client.reactive.ReactorClientHttpConnector
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
+import org.springframework.web.reactive.function.client.WebClient
+import org.springframework.web.reactive.function.client.bodyToMono
+import reactor.netty.http.client.HttpClient
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse.BodyHandlers
 import java.security.cert.CertPathValidator
-import java.security.cert.CertPathValidatorException
 import java.security.cert.CertStore
 import java.security.cert.CollectionCertStoreParameters
 import java.security.cert.PKIXParameters
@@ -29,19 +38,21 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit.MILLISECONDS
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.locks.ReentrantLock
 
 private val FETCH_TIMEOUT = Duration.ofSeconds(5)
 
 private val MISS_BACKOFF = Duration.ofMinutes(10)
 
-private const val MAX_CRL_BYTES = 10 * 1024 * 1024
+internal const val MAX_CRL_BYTES = 10 * 1024 * 1024
 
-private const val HTTP_OK = 200
+internal val CRL_DISTRIBUTION_POINT: AttributeKey<String> = AttributeKey.stringKey("crl.distribution_point")
 
 @Component
 class CrlCache(
+    private val telemetryService: TelemetryService,
+    meter: Meter,
+    webClientBuilder: WebClient.Builder,
     private val clock: Clock = Clock.systemUTC(),
     private val fetchTimeout: Duration = FETCH_TIMEOUT,
     @Value($$"${crl.expiry-warning-interval:P1D}") private val expiryWarningInterval: Duration = Duration.ofDays(1),
@@ -56,8 +67,34 @@ class CrlCache(
     private val entries = ConcurrentHashMap<URI, Entry>()
     private val failedUntil = ConcurrentHashMap<URI, Instant>()
     private val missLock = ReentrantLock()
-    private val httpClient by lazy {
-        HttpClient.newBuilder().connectTimeout(fetchTimeout).followRedirects(HttpClient.Redirect.NORMAL).build()
+    private val webClient =
+        webClientBuilder
+            .clientConnector(
+                ReactorClientHttpConnector(
+                    HttpClient.create()
+                        .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, fetchTimeout.toMillis().toInt())
+                        .followRedirect(true),
+                ),
+            ).codecs { it.defaultCodecs().maxInMemorySize(MAX_CRL_BYTES) }
+            .build()
+
+    init {
+        meter.walletGaugeBuilder("crl_time_to_next_update", "Seconds until each cached CRL passes its nextUpdate")
+            .ofLongs()
+            .setUnit("s")
+            .buildWithCallback { measurement ->
+                entries.forEach { (uri, entry) ->
+                    val nextUpdate = entry.crl.nextUpdate ?: return@forEach
+                    measurement.record(
+                        Duration.between(Instant.now(clock), nextUpdate.toInstant()).seconds,
+                        Attributes
+                            .builder()
+                            .put("distribution_point", uri.toString())
+                            .put("issuer", entry.crl.issuerX500Principal.commonName())
+                            .build(),
+                    )
+                }
+            }
     }
 
     fun validate(
@@ -89,32 +126,46 @@ class CrlCache(
         fixedDelayString = $$"${crl.refresh-interval:PT1H}",
         initialDelayString = $$"${crl.refresh-interval:PT1H}",
     )
-    fun refresh() {
-        entries.forEach { (uri, entry) ->
-            runCatching { fetch(uri, entry.issuer) }
-                .onSuccess { crl ->
-                    if (!crl.thisUpdate.before(entry.crl.thisUpdate)) entries[uri] = Entry(crl, entry.issuer)
-                }
-                .onFailure { e ->
-                    if (entry.crl.isUsableUntil()) {
-                        log.warn(e) {
-                            "CRL refresh from $uri failed; keeping the copy valid until ${entry.crl.nextUpdate}"
-                        }
-                    } else {
-                        log.error(e) {
-                            "CRL refresh from $uri failed and the cached copy expired at ${entry.crl.nextUpdate}: " +
-                                "certificates it covers fail validation"
+    fun refresh() =
+        telemetryService.withSpanSync("CRL refresh") {
+            val failed = entries.count { (uri, entry) -> !refresh(uri, entry) }
+            if (failed > 0) Span.current().setStatus(StatusCode.ERROR, "$failed CRL(s) failed to refresh")
+        }
+
+    private fun refresh(
+        uri: URI,
+        entry: Entry,
+    ): Boolean =
+        telemetryService.withSpanSync("CRL fetch") {
+            val span = Span.current().setAttribute(CRL_DISTRIBUTION_POINT, uri.toString())
+            val fetched =
+                runCatching { fetch(uri, entry.issuer) }
+                    .onSuccess { crl ->
+                        if (!crl.thisUpdate.before(entry.crl.thisUpdate)) entries[uri] = Entry(crl, entry.issuer)
+                    }.onFailure { e ->
+                        span.recordException(e)
+                        span.setStatus(StatusCode.ERROR, "CRL fetch failed")
+                        if (entry.crl.isUsableUntil()) {
+                            log.warn(e) {
+                                "CRL refresh from $uri failed; keeping the copy valid until ${entry.crl.nextUpdate}"
+                            }
+                        } else {
+                            log.error(e) {
+                                "CRL refresh from $uri failed and the cached copy expired at " +
+                                    "${entry.crl.nextUpdate}: certificates it covers fail validation"
+                            }
                         }
                     }
-                }
             val crl = entries.getValue(uri).crl
-            if (!crl.isUsableUntil(expiryWarningInterval)) {
+            val outlastsNextRefresh = crl.isUsableUntil(expiryWarningInterval)
+            if (!outlastsNextRefresh) {
+                span.setStatus(StatusCode.ERROR, "CRL expires before the next refresh")
                 log.error {
                     "CRL from $uri expires at ${crl.nextUpdate}, before the next refresh, and no newer one was fetched"
                 }
             }
+            fetched.isSuccess && outlastsNextRefresh
         }
-    }
 
     private fun crlFor(
         uris: List<URI>,
@@ -183,23 +234,14 @@ class CrlCache(
         return crl
     }
 
-    private fun download(uri: URI): ByteArray {
-        val request = HttpRequest.newBuilder(uri).timeout(fetchTimeout).GET().build()
-        val pending =
-            httpClient.sendAsync(
-                request,
-                BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_CRL_BYTES + 1L),
-            )
-        val response =
-            try {
-                pending.get(fetchTimeout.toMillis(), MILLISECONDS)
-            } catch (e: TimeoutException) {
-                pending.cancel(true)
-                throw e
-            }
-        check(response.statusCode() == HTTP_OK) { "CRL from $uri answered HTTP ${response.statusCode()}" }
-        return response.body()
-    }
+    private fun download(uri: URI): ByteArray =
+        webClient
+            .get()
+            .uri(uri)
+            .retrieve()
+            .bodyToMono<ByteArray>()
+            .timeout(fetchTimeout)
+            .block() ?: error("CRL from $uri has an empty body")
 
     private fun X509CRL.isUsableUntil(interval: Duration = Duration.ZERO) =
         nextUpdate?.toInstant()?.isAfter(Instant.now(clock).plus(interval)) ?: true

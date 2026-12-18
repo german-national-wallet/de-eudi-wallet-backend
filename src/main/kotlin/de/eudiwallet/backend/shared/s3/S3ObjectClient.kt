@@ -3,7 +3,6 @@ package de.eudiwallet.backend.shared.s3
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.net.http.HttpResponse.BodySubscribers
 import java.time.Duration
 import java.util.concurrent.ExecutionException

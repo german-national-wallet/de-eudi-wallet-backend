@@ -7,14 +7,16 @@ android:
     allow-skip-key-attestation: true
     allow-software-key-attestation: true
     minimal-android-version: 14.0.0
-    patch-level-freshness: 12
-    minimal-app-version: 1204
+    patch-level-freshness: 7
+    minimal-app-build: 1321
 ios:
   integrity:
     minimal-os-version: "18.0"
     minimal-build-number: 22A3351
-    acceptable-bundle-id-list: org.example.wallet
-    app-id: "0000000000"
+    minimal-app-version: "0.7.0"
+    acceptable-app-id-list: 0000000000.org.example.wallet
     counter-jump-logging-threshold: 5
     allow-app-attest-dev-environment: true
     allow-skip-key-attestation: true
+mdvm:
+  require-rasp-verification: false

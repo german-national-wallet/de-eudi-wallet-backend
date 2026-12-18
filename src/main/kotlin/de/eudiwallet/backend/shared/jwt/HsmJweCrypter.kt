@@ -11,12 +11,14 @@ import com.nimbusds.jose.jca.JWEJCAContext
 import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.EncryptedJWT
 import de.eudiwallet.backend.shared.crypto.BOUNCY_CASTLE_PROVIDER
+import de.eudiwallet.backend.shared.hsm.AES_TAG_BYTES
 import de.eudiwallet.backend.shared.hsm.EncryptedData
 import de.eudiwallet.backend.shared.hsm.HsmException
 import de.eudiwallet.backend.shared.hsm.HsmKeyClass
 import de.eudiwallet.backend.shared.hsm.HsmKeyId
 import de.eudiwallet.backend.shared.hsm.HsmProvider
 import de.eudiwallet.backend.shared.hsm.HsmSession
+import de.eudiwallet.backend.shared.hsm.IV_BYTES
 import org.springframework.stereotype.Component
 
 private class HsmJweEncrypter(
@@ -79,14 +81,17 @@ private class HsmJweDecrypter(
             throw JOSEException("Unsupported JWE encryption method ${header.encryptionMethod}")
         }
         val encryptionKeyId = header.keyID ?: throw JOSEException("KeyId is not specified")
+        val data =
+            EncryptedData(
+                requireNotNull(cipherText).decode(),
+                requireNotNull(authTag).decode(),
+                requireNotNull(iv).decode(),
+            )
+        if (data.iv.size != IV_BYTES || data.authTag.size != AES_TAG_BYTES) {
+            throw JOSEException("Unexpected IV or tag width")
+        }
 
         return try {
-            val data =
-                EncryptedData(
-                    requireNotNull(cipherText).decode(),
-                    requireNotNull(authTag).decode(),
-                    requireNotNull(iv).decode(),
-                )
             val decryptionKey = hsm.getKey(HsmKeyId(encryptionKeyId), HsmKeyClass.AesGcm)
             hsm.decrypt(decryptionKey, data, aad)
         } catch (ex: HsmException) {
@@ -111,6 +116,7 @@ class HsmJweCrypter(
                 jwt.encrypt(HsmJweEncrypter(hsm))
             }
         } catch (e: JOSEException) {
+            (e.cause as? HsmException)?.let { throw it }
             throw JwtException.EncryptionFailure(jwt.jwtType, e)
         }
 
@@ -120,6 +126,10 @@ class HsmJweCrypter(
                 jwt.decrypt(HsmJweDecrypter(hsm))
             }
         } catch (e: JOSEException) {
+            (e.cause as? HsmException)?.takeUnless { it.rejectsJwe() }?.let { throw it }
             throw JwtException.DecryptionFailure(jwt.jwtType, e)
         }
 }
+
+private fun HsmException.rejectsJwe() =
+    this is HsmException.TagMismatchException || this is HsmException.KeyNotFoundException

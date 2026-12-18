@@ -17,7 +17,7 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: true
-    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=${DB_SSL_MODE}&sslrootcert=${DB_SSL_ROOT_CERT:}&sslcert=${DB_SSL_CERT:}&sslkey=${DB_SSL_KEY:}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=${DB_SSL_MODE}&sslrootcert=${DB_SSL_ROOT_CERT:}&sslcert=${DB_SSL_CERT:}&sslkey=${DB_SSL_KEY:}&pemKeyAlgorithm=EC
     user: ${DB_USER}
     password: ${DB_PASS}
   r2dbc:
@@ -73,7 +73,7 @@ server:
 deployment:
   environment:
 
-api-contract-version: 16.5.0
+api-contract-version: 21.1.0
 
 info:
   application:

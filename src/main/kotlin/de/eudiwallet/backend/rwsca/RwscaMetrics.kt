@@ -15,12 +15,11 @@ enum class PinPubkRejection {
 class RwscaMetrics(
     meter: Meter,
 ) {
-    private val pinPubkRejectedCounter by lazy {
+    private val pinPubkRejectedCounter =
         meter.walletCounterBuilder(
             "rwsca_pin_pubk_rejected",
             "Stored PIN public keys refused at PIN verification, by reason; the retry counter is left untouched",
         ).build()
-    }
 
     private val keyCreatedCounter =
         meter.walletCounterBuilder(
@@ -30,10 +29,12 @@ class RwscaMetrics(
 
     init {
         keyCreatedCounter.add(0)
+        PinPubkRejection.entries.forEach { pinPubkRejectedCounter.add(0, reasonAttributes(it)) }
     }
 
-    fun countPinPubkRejected(reason: PinPubkRejection) =
-        pinPubkRejectedCounter.add(1, Attributes.of(stringKey("reason"), reason.name.lowercase()))
+    fun countPinPubkRejected(reason: PinPubkRejection) = pinPubkRejectedCounter.add(1, reasonAttributes(reason))
+
+    private fun reasonAttributes(reason: PinPubkRejection) = Attributes.of(stringKey("reason"), reason.name.lowercase())
 
     fun countKeyCreated() = keyCreatedCounter.add(1)
 }

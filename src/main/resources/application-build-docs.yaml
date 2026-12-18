@@ -35,14 +35,14 @@ android:
     expected-package-names: org.example.wallet
     expected-signer-fingerprints: 00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00
     minimal-android-version: 14.0.0
-    patch-level-freshness: 12
-    minimal-app-version: 1204
+    patch-level-freshness: 7
+    minimal-app-build: 1204
 ios:
   integrity:
     minimal-os-version: "18.0"
     minimal-build-number: 22A3351
-    acceptable-bundle-id-list: org.example.wallet
-    app-id: "0000000000"
+    minimal-app-version: "0.6.0"
+    acceptable-app-id-list: 0000000000.org.example.wallet
     counter-jump-logging-threshold: 5
 otel:
   sdk:

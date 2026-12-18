@@ -146,7 +146,7 @@ class StatusListKeyProvider(
         config.pools().associateWith { pool ->
             AsymmetricSigningLineage(
                 name = "statuslist-${pool.id}-auth",
-                keyPrefix = pool.tslAuthKeyPrefix,
+                keyPrefixes = listOf(pool.tslAuthKeyPrefix),
                 slotLabel = hsmConfiguration.slotLabel,
                 trustAnchor = pool.tslRootCert,
                 hsmProvider = hsmProvider,

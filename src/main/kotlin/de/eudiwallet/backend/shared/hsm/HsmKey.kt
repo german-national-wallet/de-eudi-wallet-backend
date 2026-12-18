@@ -5,6 +5,7 @@ import de.eudiwallet.backend.shared.hsm.pkcs11.Ck
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.time.Instant
 import java.time.LocalDate
+import java.util.Arrays
 import java.util.TimeZone
 
 private val log = KotlinLogging.logger {}
@@ -47,17 +48,20 @@ data class HsmKey(
     }
 }
 
+private val byKeyId: Comparator<HsmKey> =
+    Comparator { a, b -> Arrays.compareUnsigned(a.keyId.byteArrayValue(), b.keyId.byteArrayValue()) }
+
 fun List<HsmKey>.findActiveKeys(validityDate: Instant): List<HsmKey> {
     val on = validityDate.atZone(TimeZone.getDefault().toZoneId()).toLocalDate()
     return this.filter { !it.startDate.isAfter(on) && !it.endDate.isBefore(on) }
-        .sortedByDescending { it.startDate }
+        .sortedWith(compareByDescending<HsmKey> { it.startDate }.then(byKeyId))
 }
 
 fun List<HsmKey>.findPrimaryKey(validityDate: Instant): HsmKey? = findActiveKeys(validityDate).firstOrNull()
 
 fun List<HsmKey>.findNextKey(validityDate: Instant): HsmKey? {
     val on = validityDate.atZone(TimeZone.getDefault().toZoneId()).toLocalDate()
-    return this.filter { it.startDate.isAfter(on) }.minByOrNull { it.startDate }
+    return this.filter { it.startDate.isAfter(on) }.minWithOrNull(compareBy<HsmKey> { it.startDate }.then(byKeyId))
 }
 
 fun HsmKey.certObjectKey(slotLabel: String): String =

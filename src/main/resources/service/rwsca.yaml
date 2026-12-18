@@ -5,5 +5,8 @@ rwsca:
   rwscd-wte-auth-key-prefix: ${hsm.key-prefix}-rwscd_wte_auth
   rwscd-pin-symk-prefix: ${hsm.key-prefix}-rwscd_pin_symk
   rwscd-aead-symk-prefix: ${hsm.key-prefix}-rwscd_aead_symk
+  rwscd-wrappedkey-aead-symk-prefix: ${hsm.key-prefix}-rwscd_wrappedkey_aead_symk
   rwscd-account-aead-symk-prefix: ${hsm.key-prefix}-rwscd_account_aead_symk
   rwscd-wte-root-cert-path: ${pki.nw-root-cert-path}
+  rwscd-wi-auth-key-prefix: ${hsm.key-prefix}-rwscd_wi_auth
+  rwscd-wi-auth-root-cert-path: ${pki.signing-cert-path}

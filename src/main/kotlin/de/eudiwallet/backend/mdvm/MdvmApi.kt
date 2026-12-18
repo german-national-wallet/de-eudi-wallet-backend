@@ -12,8 +12,10 @@ import de.eudiwallet.backend.shared.httpsignature.HttpMessageSignatureHeaders
 import de.eudiwallet.backend.shared.httpsignature.HttpSignatureVerifier
 import de.eudiwallet.backend.shared.httpsignature.METHOD_COMPONENT
 import de.eudiwallet.backend.shared.httpsignature.PATH_COMPONENT
+import de.eudiwallet.backend.shared.httpsignature.SignedResponse
 import de.eudiwallet.backend.shared.json.toPostgresJson
 import de.eudiwallet.backend.shared.mdvmtoken.MdvmAccountId
+import de.eudiwallet.backend.shared.mdvmtoken.traceMdvmWiId
 import de.eudiwallet.backend.shared.telemetry.TelemetryService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
@@ -46,6 +48,11 @@ const val MDVM_AUTH_CHALLENGE_FIELD = "mdvm_auth_challenge"
 const val MDVM_RASP_CHALLENGE_FIELD = "mdvm_rasp_challenge"
 const val WI_RASP_SYMK_KID_FIELD = "wi_rasp_symk_kid"
 const val WI_RASP_RESPONSE_FIELD = "wi_rasp_response"
+
+private const val RASP_KEY_ID_DESCRIPTION =
+    "Id of the RASP secret key. Required unless the environment does not require RASP verification"
+private const val RASP_RESPONSE_DESCRIPTION =
+    "Base64-encoded RASP response. Required unless the environment does not require RASP verification"
 const val WI_DEVICE_CLASS_FIELD = "wi_device_class"
 const val WI_ANDROID_KEY_ATTESTATION_FIELD = "wi_android_key_attestation"
 const val WI_MDVM_AUTH_PUBK_FIELD = "wi_mdvm_auth_pubk"
@@ -59,6 +66,7 @@ const val MDVM_TOKEN_EXPIRATION_TIME_FIELD = "mdvm_token_expiration_time"
 
 const val MDVM_AUTH_SIGNATURE_NAME = "mdvm-auth-sig"
 const val MDVM_ANDROID_REATTEST_SIGNATURE_NAME = "mdvm-reattest-sig"
+const val MDVM_RESPONSE_SIGNATURE_NAME = "mdvm-resp-sig"
 
 val REQUIRED_SIGNATURE_REGISTER_COMPONENTS =
     listOf(
@@ -117,10 +125,10 @@ data class AndroidRegisterRequest(
     )
     val keyAttestationCertificateChain: List<String>,
     @SerialName(WI_RASP_SYMK_KID_FIELD)
-    @Schema(description = "Id of the RASP secret key")
+    @Schema(description = RASP_KEY_ID_DESCRIPTION)
     val raspKeyId: String? = null,
     @SerialName(WI_RASP_RESPONSE_FIELD)
-    @Schema(description = "Base64-encoded RASP response. Required if $WI_RASP_SYMK_KID_FIELD is set")
+    @Schema(description = RASP_RESPONSE_DESCRIPTION)
     val raspResponse: String? = null,
 )
 
@@ -136,10 +144,10 @@ data class AndroidRenewalRequest(
     )
     val keyAttestationCertificateChain: List<String>,
     @SerialName(WI_RASP_SYMK_KID_FIELD)
-    @Schema(description = "Id of the RASP secret key")
+    @Schema(description = RASP_KEY_ID_DESCRIPTION)
     val raspKeyId: String? = null,
     @SerialName(WI_RASP_RESPONSE_FIELD)
-    @Schema(description = "Base64-encoded RASP response. Required if $WI_RASP_SYMK_KID_FIELD is set")
+    @Schema(description = RASP_RESPONSE_DESCRIPTION)
     val raspResponse: String? = null,
 )
 
@@ -158,10 +166,10 @@ data class IosRegisterRequest(
     @Schema(description = "Base64-encoded Apple DeviceCheck assertion", example = DEVICECHECK_ASSERTION_EXAMPLE)
     val deviceAssertion: String,
     @SerialName(WI_RASP_SYMK_KID_FIELD)
-    @Schema(description = "Id of the RASP secret key")
+    @Schema(description = RASP_KEY_ID_DESCRIPTION)
     val raspKeyId: String? = null,
     @SerialName(WI_RASP_RESPONSE_FIELD)
-    @Schema(description = "Base64-encoded RASP response. Required if $WI_RASP_SYMK_KID_FIELD is set")
+    @Schema(description = RASP_RESPONSE_DESCRIPTION)
     val raspResponse: String? = null,
 )
 
@@ -174,10 +182,10 @@ data class IosRenewalRequest(
     @Schema(description = "Base64-encoded Apple DeviceCheck assertion", example = DEVICECHECK_ASSERTION_EXAMPLE)
     val deviceAssertion: String,
     @SerialName(WI_RASP_SYMK_KID_FIELD)
-    @Schema(description = "Id of the RASP secret key")
+    @Schema(description = RASP_KEY_ID_DESCRIPTION)
     val raspKeyId: String? = null,
     @SerialName(WI_RASP_RESPONSE_FIELD)
-    @Schema(description = "Base64-encoded RASP response. Required if $WI_RASP_SYMK_KID_FIELD is set")
+    @Schema(description = RASP_RESPONSE_DESCRIPTION)
     val raspResponse: String? = null,
 )
 
@@ -217,6 +225,7 @@ class MdvmApi(
     private val mdvmTokenBuilder: MdvmTokenBuilder,
     private val challengeTokenBuilder: ChallengeTokenBuilder,
     private val raspVerifier: RaspVerifier,
+    private val mdvmMetrics: MdvmMetrics,
 ) {
     @Operation(
         summary = "Generate an authentication challenge for MDVM operations",
@@ -229,9 +238,10 @@ class MdvmApi(
     ): ChallengeResponse =
         telemetryService.withSpan("MdvmApi.challenge") {
             val authChallenge = challengeTokenBuilder.createAndSerializeToJwt(config.issuer)
+            val raspKeyId = request?.raspKeyId?.ifEmpty { null }
             ChallengeResponse(
                 authChallenge,
-                request?.raspKeyId?.let { raspVerifier.createChallenge(it, authChallenge) },
+                raspKeyId?.let { raspVerifier.createChallenge(it, authChallenge) },
             )
         }
 
@@ -251,7 +261,13 @@ class MdvmApi(
         @RequestBody request: AndroidRegisterRequest,
         httpRequest: ServerHttpRequest,
     ): MdvmRegisterResponse =
-        withTelemetryAndAnalytics("MdvmApi.androidRegister", authChallenge, skipIntegrityChecks, request) {
+        withTelemetryAndAnalytics(
+            "MdvmApi.androidRegister",
+            DeviceType.ANDROID,
+            authChallenge,
+            skipIntegrityChecks,
+            request,
+        ) {
             val authPubk =
                 authorizeOperationForNewAccount(
                     request.authPubk,
@@ -259,7 +275,7 @@ class MdvmApi(
                     httpRequest,
                     REQUIRED_SIGNATURE_REGISTER_COMPONENTS,
                 )
-            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, skipIntegrityChecks)
+            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, DeviceType.ANDROID)
 
             val attestationNonce = authChallenge.toSha256()
             val attestationData =
@@ -285,6 +301,7 @@ class MdvmApi(
                     deviceClass = request.deviceClass,
                     attestationData = attestationData,
                 )
+            telemetryService.traceMdvmWiId(account.mdvmAccountId)
             val mdvmToken = mdvmTokenBuilder.create(authPubk, account.mdvmAccountId)
             MdvmRegisterResponse(
                 account.mdvmAccountId,
@@ -299,6 +316,7 @@ class MdvmApi(
     )
     @HttpMessageSignatureHeaders
     @ContentDigestHeader
+    @SignedResponse(MdvmResponseSignature::class)
     @PostMapping("/android/renewal", consumes = [MediaType.APPLICATION_JSON_VALUE])
     @ResponseBody
     suspend fun androidRenewal(
@@ -311,7 +329,13 @@ class MdvmApi(
         @RequestBody request: AndroidRenewalRequest,
         httpRequest: ServerHttpRequest,
     ): MdvmRenewalResponse =
-        withTelemetryAndAnalytics("MdvmApi.androidRenewal", authChallenge, skipIntegrityChecks, request) {
+        withTelemetryAndAnalytics(
+            "MdvmApi.androidRenewal",
+            DeviceType.ANDROID,
+            authChallenge,
+            skipIntegrityChecks,
+            request,
+        ) {
             val account =
                 authorizeOperationForExistingAccount(
                     mdvmAccountId,
@@ -321,8 +345,7 @@ class MdvmApi(
                 )
             account.requireNotRevoked()
             account.verifyDeviceType(DeviceType.ANDROID)
-            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, skipIntegrityChecks)
-            val authPubk = account.authPublicKey
+            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, DeviceType.ANDROID)
 
             val attestationNonce = authChallenge.toSha256()
             val attestationData =
@@ -357,7 +380,7 @@ class MdvmApi(
                 deviceClass = request.deviceClass,
                 androidAttestationDetails = attestationData?.attestationDetails,
             )
-            val mdvmToken = mdvmTokenBuilder.create(authPubk, account.mdvmAccountId)
+            val mdvmToken = mdvmTokenBuilder.create(account.authPublicKey, account.mdvmAccountId)
             MdvmRenewalResponse(
                 with(mdvmTokenBuilder) { mdvmToken.serializeToJwt() },
                 mdvmToken.expirationTime.toKotlinInstant(),
@@ -380,7 +403,13 @@ class MdvmApi(
         @RequestBody request: IosRegisterRequest,
         httpRequest: ServerHttpRequest,
     ): MdvmRegisterResponse =
-        withTelemetryAndAnalytics("MdvmApi.iosRegister", authChallenge, skipIntegrityChecks, request) {
+        withTelemetryAndAnalytics(
+            "MdvmApi.iosRegister",
+            DeviceType.IOS,
+            authChallenge,
+            skipIntegrityChecks,
+            request,
+        ) {
             val authPubk =
                 authorizeOperationForNewAccount(
                     request.authPubk,
@@ -388,7 +417,7 @@ class MdvmApi(
                     httpRequest,
                     REQUIRED_SIGNATURE_REGISTER_COMPONENTS,
                 )
-            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, skipIntegrityChecks)
+            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, DeviceType.IOS)
 
             val keyAttestationNonce = authChallenge.toSha256()
             val attestation =
@@ -423,6 +452,7 @@ class MdvmApi(
                     deviceAttestation = attestation,
                     deviceAssertion = assertion,
                 )
+            telemetryService.traceMdvmWiId(account.mdvmAccountId)
             val mdvmToken = mdvmTokenBuilder.create(authPubk, account.mdvmAccountId)
             MdvmRegisterResponse(
                 account.mdvmAccountId,
@@ -437,6 +467,7 @@ class MdvmApi(
     )
     @HttpMessageSignatureHeaders
     @ContentDigestHeader
+    @SignedResponse(MdvmResponseSignature::class)
     @PostMapping("/ios/renewal", consumes = [MediaType.APPLICATION_JSON_VALUE])
     @ResponseBody
     suspend fun iosRenewal(
@@ -449,7 +480,13 @@ class MdvmApi(
         @RequestBody request: IosRenewalRequest,
         httpRequest: ServerHttpRequest,
     ): MdvmRenewalResponse =
-        withTelemetryAndAnalytics("MdvmApi.iosRenewal", authChallenge, skipIntegrityChecks, request) {
+        withTelemetryAndAnalytics(
+            "MdvmApi.iosRenewal",
+            DeviceType.IOS,
+            authChallenge,
+            skipIntegrityChecks,
+            request,
+        ) {
             val account =
                 authorizeOperationForExistingAccount(
                     mdvmAccountId,
@@ -459,7 +496,7 @@ class MdvmApi(
                 )
             account.requireNotRevoked()
             account.verifyDeviceType(DeviceType.IOS)
-            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, skipIntegrityChecks)
+            raspVerifier.verifyResponse(request.raspKeyId, authChallenge, request.raspResponse, DeviceType.IOS)
             val authPubk = account.authPublicKey
 
             val keyAssertionNonce = authChallenge.toSha256()
@@ -524,6 +561,7 @@ class MdvmApi(
         httpRequest: ServerHttpRequest,
         requiredSignatureComponents: List<String>,
     ): MdvmAccount {
+        telemetryService.traceMdvmWiId(mdvmAccountId)
         challengeTokenBuilder.parseAndValidate(authChallenge, config.issuer)
 
         val account = mdvmAccountService.findMdvmAccount(mdvmAccountId)
@@ -564,9 +602,10 @@ class MdvmApi(
             throw MalformedPublicKey(authPubk, ex)
         }
 
-    @Suppress("TooGenericExceptionCaught", "InstanceOfCheckForException")
+    @Suppress("TooGenericExceptionCaught")
     private suspend inline fun <reified Req : Any, Res> withTelemetryAndAnalytics(
         spanName: String,
+        deviceType: DeviceType,
         authChallenge: String,
         skipIntegrityChecks: SkipIntegrityChecks,
         request: Req,
@@ -574,6 +613,7 @@ class MdvmApi(
     ): Res =
         telemetryService.withSpan(spanName) {
             val requestJson by lazy { request.toPostgresJson() }
+            if (skipIntegrityChecks.skipKeyAttestation) mdvmMetrics.countIntegrityChecksSkipRequested(deviceType)
             try {
                 val response = block()
                 if (config.saveAnalytics) {
@@ -581,21 +621,28 @@ class MdvmApi(
                 }
                 response
             } catch (ex: Throwable) {
-                val details by lazy {
-                    if (ex is MdvmException) {
-                        mapOf(MDVM_INTERNAL_ERROR_CODE_KEY to ex.internalErrorCode.toString()) +
-                            ex.diagnosticDetails()
-                    } else {
-                        ex.exceptionDiagnostics()
-                    }
-                }
-                if (config.traceDebugInfo) {
-                    telemetryService.traceAttributes(details)
-                }
+                val details by recordFailure(ex, deviceType)
                 if (config.saveAnalytics) {
                     mdvmService.saveMdvmAnalytics(spanName, authChallenge, skipIntegrityChecks, requestJson, details)
                 }
                 throw ex
             }
         }
+
+    private fun recordFailure(
+        ex: Throwable,
+        deviceType: DeviceType,
+    ): Lazy<Map<String, String>> {
+        if (ex is MdvmException) mdvmMetrics.countDeviceRejected(ex.internalErrorCode, deviceType)
+        val details =
+            lazy {
+                if (ex is MdvmException) {
+                    mapOf(MDVM_INTERNAL_ERROR_CODE_KEY to ex.internalErrorCode.toString()) + ex.diagnosticDetails()
+                } else {
+                    ex.exceptionDiagnostics()
+                }
+            }
+        if (config.traceDebugInfo) telemetryService.traceAttributes(details.value)
+        return details
+    }
 }

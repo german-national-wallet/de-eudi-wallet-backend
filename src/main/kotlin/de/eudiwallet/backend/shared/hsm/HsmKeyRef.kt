@@ -22,6 +22,7 @@ sealed class HsmKeyRef {
     class EcPublicKeyRef(
         override val handle: Long,
         val ecPoint: ByteArray,
+        val curve: HsmEcCurve,
     ) : HsmKeyRef()
 
     data class AesKeyRef(
@@ -78,8 +79,8 @@ sealed class HsmKeyClass<T : HsmKeyRef>(
         ) = HsmKeyRef.EcPrivateKeyRef(handle)
 
         override fun strengthViolation(attributes: AttributeValues) =
-            "CKA_EC_PARAMS is not $HSM_EC_CURVE".takeUnless {
-                attributes.bytes(Ck.CKA_EC_PARAMS).contentEquals(HSM_EC_CURVE_OID_DER)
+            "CKA_EC_PARAMS is not ${HsmEcCurve.P256.stdName}".takeUnless {
+                attributes.bytes(Ck.CKA_EC_PARAMS).contentEquals(HsmEcCurve.P256.oidDer)
             }
     }
 
@@ -164,12 +165,20 @@ internal data class HsmKeyPair(
     val privateKey: HsmKeyRef.EcPrivateKeyRef,
 )
 
-const val HSM_EC_CURVE = "secp256r1"
-internal val HSM_EC_CURVE_OID_DER: ByteArray = CustomNamedCurves.getOID(HSM_EC_CURVE).encoded
+enum class HsmEcCurve(
+    val stdName: String,
+) {
+    P256("secp256r1"),
+    P384("secp384r1"),
+    P521("secp521r1"),
+    ;
+
+    internal val oidDer: ByteArray = CustomNamedCurves.getOID(stdName).encoded
+}
 
 fun HsmKeyRef.EcPublicKeyRef.toECPublicKey(): ECPublicKey {
-    val curveParams = CustomNamedCurves.getByName(HSM_EC_CURVE)
-    val spec = ECNamedCurveSpec(HSM_EC_CURVE, curveParams.curve, curveParams.g, curveParams.n, curveParams.h)
+    val curveParams = CustomNamedCurves.getByName(curve.stdName)
+    val spec = ECNamedCurveSpec(curve.stdName, curveParams.curve, curveParams.g, curveParams.n, curveParams.h)
     val pointBytes = ASN1OctetString.getInstance(ASN1Primitive.fromByteArray(ecPoint)).octets
     val point = ECPointUtil.decodePoint(spec.curve, pointBytes)
     val keyFactory = KeyFactory.getInstance("EC", BOUNCY_CASTLE_PROVIDER)

@@ -11,6 +11,8 @@ import de.eudiwallet.backend.shared.hsm.findNextKey
 import de.eudiwallet.backend.shared.s3.S3CertChainProvider
 import de.eudiwallet.backend.shared.telemetry.runBlockingWithTelemetry
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.StatusCode
 import kotlinx.coroutines.CoroutineDispatcher
 import java.security.SecureRandom
 import java.security.Signature
@@ -31,7 +33,7 @@ data class CertifiedKey(
 
 class AsymmetricSigningLineage(
     override val name: String,
-    private val keyPrefix: String,
+    private val keyPrefixes: List<String>,
     private val slotLabel: String,
     private val trustAnchor: X509Certificate,
     private val hsmProvider: HsmProvider,
@@ -63,8 +65,8 @@ class AsymmetricSigningLineage(
         if (keys.isNotEmpty()) keyRolloverMetrics.setNextKey(name, keys.findNextKey(now))
         val candidates = keys.findActiveKeys(now)
         if (candidates.isEmpty()) {
-            check(!failFast) { "$name has no valid key in the HSM scan for prefix '$keyPrefix'" }
-            logHoldingLastGood("no valid key in HSM scan for prefix '$keyPrefix'")
+            check(!failFast) { "$name has no valid key in the HSM scan for prefixes $keyPrefixes" }
+            logHoldingLastGood("no valid key in HSM scan for prefixes $keyPrefixes")
             return
         }
         adoptNewestResolvable(candidates, failFast)
@@ -89,7 +91,9 @@ class AsymmetricSigningLineage(
                     certified
                 } catch (e: Exception) {
                     firstFailure = firstFailure ?: e
-                    log.warn(e) { "$name (prefix '$keyPrefix'): ${candidate.keyId} did not resolve" }
+                    Span.current().recordException(e)
+                    Span.current().setStatus(StatusCode.ERROR, "${candidate.keyId} did not resolve")
+                    log.warn(e) { "$name (prefixes $keyPrefixes): ${candidate.keyId} did not resolve" }
                     null
                 }
             if (resolved != null) {
@@ -109,6 +113,7 @@ class AsymmetricSigningLineage(
         val previous = held.getAndSet(resolved)
         if (resolved == previous) return
         keyRolloverMetrics.setPrimaryKeyExpiryDate(name, key, resolved.expiresAt.lastUsableDay())
+        keyRolloverMetrics.setCertificates(name, resolved.chain + trustAnchor)
         log.info {
             "$name: adopted ${key.label} (${resolved.keyId.value}), expires ${resolved.expiresAt}, " +
                 "replacing ${previous?.keyId?.value}"
@@ -155,7 +160,7 @@ class AsymmetricSigningLineage(
     private fun scanKeys(): List<HsmKey> =
         runBlockingWithTelemetry(ioDispatcher) {
             hsmProvider.use("Scan $name keys") { hsm ->
-                hsm.findKeysByPrefix(keyPrefix, Instant.now(clock), HsmKeyClass.EcPrivate)
+                hsm.findKeysByPrefix(keyPrefixes, Instant.now(clock), HsmKeyClass.EcPrivate)
             }
         }
 }
